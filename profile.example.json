@@ -1,0 +1,14 @@
+{
+  "server": "https://notes.example.invalid/mcp",
+  "scope": "notes:access",
+  "actions": {
+    "findNotes": { "tool": "demo_lookup", "keys": { "query": "text" } },
+    "spaces": { "tool": "demo_collections" },
+    "readNote": { "tool": "demo_read", "keys": { "id": "document" } },
+    "createNote": { "tool": "demo_create", "keys": { "spaceId": "collection", "parentId": "parent", "pages": "documents" } },
+    "editNote": { "tool": "demo_edit", "keys": { "noteId": "document" } },
+    "tableRead": { "tool": "demo_table", "keys": { "tableId": "table" } },
+    "addRecord": { "tool": "demo_add_record", "keys": { "tableId": "table" } },
+    "editRecord": { "tool": "demo_edit_record", "keys": { "recordId": "record" } }
+  }
+}
