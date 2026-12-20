@@ -28,7 +28,7 @@ Electron 三層，安全邊界是設計重點：
 - **renderer**（Vite 打包，`src/index.html` 是入口，CSP 維持 `script-src 'self'`、`style-src 'self'`、`connect-src 'none'`）：
   - `src/renderer/markdown.js`：Markdown 與 TipTap 文件互轉的唯一路徑。用 `MarkdownManager`（不需 editor，可在 Node 測）加 `getSchema`。`<secret …>…</secret>` 是不可編輯的 inline atom，序列化逐字輸出；HTML 重新解析（複製貼上、拖放）時 `span[data-secret]` 一律還原成 secret 節點、raw 原樣保留，不退化成文字；原始 HTML 一律當字面文字（覆寫 `parseHTMLToken`，不走 DOMParser）。`load()` 做無損檢查：解析再序列化，經 `normalize`（只容許行尾空白、首尾換行與表格欄寬／分隔線長度）後須與原文相同。`toMarkdownChecked()` 在寫回前先確認每個 secret 的 raw 正好是 tokenizer 會讀成一個 secret 的整段文字（與載入同一個正規式 `SECRET`），再確認輸出讀回來是同一份文件。顯示層把遠端圖片換成佔位文字（CSP 不載遠端圖），連結只允許 http/https/mailto，同 origin 的 `/p/<id>` 標成頁面連結。
   - `src/renderer/model.js`：純資料與 reducer。狀態為 `auth`（unconfigured／signedOut／signedIn）、`activity`（idle／pending(動作名, replacesPage)／failed(動作名, 訊息)／info，每個動作開始時清掉上一次的錯誤；`replacesPage` 表示動作完成時會換掉頁面內容）、`view`（empty／page／database／search／failed；開頁或開資料庫失敗時進 failed，不保留上一頁）、頁面 `edit`（clean／dirty／saving／stale：已寫入但重新讀取失敗，手上的 version 已過期，要按「重新載入」才能再編輯／outdated：伺服器上的此頁已變更但畫面上有未存修改，不能存、算未存變更，同樣要重新載入）、`draft`（附加區有未送出的內容，也算未存變更）與 `capability`（replace／appendOnly(原因)）。`capability()` 在 version 非整數、meta 有「Markdown 表達不了」的 key、或無損檢查失敗時給 appendOnly。另有資料庫回應解析 `parseTable`、欄位值轉換 `toValue`，以及從格式未知的 createNote 回應或前後子頁清單找出新頁 id 的 `createdPageId`（認不出回 null）。
-  - `src/renderer/actions.js`：所有遠端呼叫與狀態轉移（讀頁、儲存、附加、新增頁面／子頁面、資料庫查詢／新增列／編輯儲存格），以注入的 `notes` 呼叫，測試用 mock。寫入成功但之後的重新讀取失敗時，一律回報「已寫入」並另外提示重新載入，不可讓使用者以為失敗而重送（append 與 addRecord 沒有版本保護，重送會重複）。replace 另有防線：原頁有內容、寫回內容是空白時拒絕送出（`isBlank`：零寬字元與 NBSP 也算空白，append 共用）。在目前頁新增子頁後，重讀到的父頁若版本或內文變了，沒有未存變更就重新載入，有就轉 outdated。
+  - `src/renderer/actions.js`：所有遠端呼叫與狀態轉移（讀頁、儲存、附加、新增頁面／子頁面、資料庫查詢／新增列／編輯儲存格），以注入的 `notes` 呼叫，測試用 mock。寫入成功但之後的重新讀取失敗時，一律回報「已寫入」並另外提示重新載入，不可讓使用者以為失敗而重送（append 與 addRecord 沒有版本保護，重送會重複）。replace 另有防線：原頁有內容、寫回內容是空白時拒絕送出（`isEmptyDoc`，見不變式；append 共用）。在目前頁新增子頁後，重讀到的父頁若版本或內文變了，沒有未存變更就重新載入，有就轉 outdated。
   - `src/renderer/editor.js`：TipTap 頁面編輯器（`injectCSS:false`，樣式由 renderer.js import）、`/` 指令選單（`@tiptap/suggestion`，`startOfLine`）、頁面連結點擊導覽。換頁一律走 `loadDocument`：用 `EditorState.create` 換掉整個狀態，history 外掛重新 init。只把載入標成不進歷史不夠：上一頁的步驟還在，全選刪除／全選貼上這種整份文件的步驟對映後會留下來，⌘Z 就把上一頁換進目前頁並可存回。附加區同樣走 `loadDocument`；`src/renderer.js` 不得出現 `setContent`／`clearContent`（測試會擋）。
   - `src/renderer.js`：入口，把 store 狀態畫到 DOM（遠端字串只經 `textContent` 或編輯器 schema），接上事件。
 
@@ -51,7 +51,9 @@ Electron 三層，安全邊界是設計重點：
 - BrowserWindow 維持 `contextIsolation`、`sandbox`、禁止 `nodeIntegration`、封鎖新視窗與導覽。
 - 這是公開 repo：測試與範例只用 `*.example.invalid` 網域與虛構工具名（`demo_*`）。真實 profile 檔（`*.local.json`、`profile.json`）與 `*.enc` 已被 `.gitignore` 排除，不可提交。
 - 編輯器的 undo／redo 只能回到「這次載入的內容」與「這次載入後在這一頁做的編輯」：換頁、存檔重讀、附加後清空一律經 `loadDocument` 重建 EditorState，不用會留下歷史步驟的 `setContent`／`clearContent`。
-- `replacesPage` 的動作進行中，頁面編輯器、標題與附加區都是唯讀，打的字不能在載入完成時無聲消失。
+- `replacesPage` 的動作進行中（含新增頁面），頁面編輯器、標題與附加區都是唯讀，打的字不能在載入完成時無聲消失。第二道防線：開頁、開資料庫、搜尋、登出、新增頁面在完成、換掉主區內容之前，一律重新檢查 `hasUnsavedChanges`（`commitGuard`）；發起時沒有未存變更、等待期間才冒出的也要問過，拒絕就保留原頁。新增會切換主區內容的非同步流程時要套同一個守門。
+- 「空」以文件層級的可見內容判斷（`isEmptyDoc`）：沒有可見文字、也沒有圖片或密碼節點就算空，不列舉字元；空待辦、空程式碼區塊、分隔線都算空。replace 的空白防線與 append 共用。
+- 唯讀的頁面編輯器（讀取中、stale、outdated）仍要能聚焦，⌘A 只選編輯器內容，讓使用者能先複製未存的內容。
 - secret 的原始標籤不得在任何路徑上被改寫：HTML 重新解析保留成 secret 節點，raw 不是單一完整標籤時由 `toMarkdownChecked` 停止寫入。
 - 支援的 MCP 協定版本清單在 `MCP.init()`（`2025-03-26`、`2025-06-18`、`2025-11-25`）。
 
