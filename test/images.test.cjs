@@ -43,7 +43,14 @@ for (const [name, url] of Object.entries({
   '帶帳密': 'https://u:p@notes.example.invalid/api/files/f-1',
   '路徑跳脫': ORIGIN + '/api/files/../p/x',
   'data URL': 'data:image/png;base64,AAAA',
-  '不是網址': 'f-1'
+  '不是網址': 'f-1',
+  'id 含編碼的斜線與跳脫': ORIGIN + '/api/files/a%2F..%2F..%2Fadmin',
+  'id 含 %00': ORIGIN + '/api/files/abc%00',
+  'id 含 ..': ORIGIN + '/api/files/a..b',
+  'id 含控制字元（網址解析會吃掉）': ORIGIN + '/api/files/f-\n1',
+  'id 含 tab': ORIGIN + '/api/files/f\t-1',
+  '結尾是空查詢': FILE + '?',
+  '結尾是空片段': FILE + '#'
 })) {
   test('不是 profile origin 底下的附件網址一律拒絕且不送請求：' + name, async () => {
     const { loader, tools, fetches } = harness();
@@ -127,4 +134,46 @@ test('clear 之後重新取得', async () => {
   loader.clear();
   await loader.load(FILE);
   assert.equal(tools.length, 2);
+});
+
+test('合理的附件 id 照常取得', async () => {
+  for (const id of ['f-1', 'A_b-9', 'photo.png']) {
+    const { loader, tools } = harness();
+    await loader.load(ORIGIN + '/api/files/' + id);
+    assert.equal(tools.length, 1, id);
+  }
+});
+
+// 使用者的寫入與讀頁跟下載工具共用同一條 exclusive 佇列：一頁很多圖時，最多只等一個已經送出的圖片呼叫。
+test('圖片的工具呼叫一次只佔一個 exclusive 位置', async () => {
+  let queue = Promise.resolve();
+  const exclusive = fn => { const r = queue.then(fn, fn); queue = r.catch(() => {}); return r; };
+  const order = [];
+  const loader = createImageLoader({
+    profile: profile(),
+    callTool: () => exclusive(async () => { order.push('image'); await new Promise(r => setTimeout(r, 5)); return { data: null, text: info() }; }),
+    fetcher: async () => new Response(PNG, { headers: { 'Content-Type': 'image/png' } })
+  });
+  const images = Array.from({ length: 20 }, (_, i) => loader.load(ORIGIN + '/api/files/f-' + i));
+  await new Promise(r => setTimeout(r, 1));
+  await exclusive(async () => { order.push('save'); });
+  await Promise.all(images);
+  assert.ok(order.indexOf('save') <= 1, order.join(','));
+});
+
+test('回應沒有內容時給明確的中文原因', async () => {
+  await rejects(harness({ body: null }).loader.load(FILE), /下載內容是空的/);
+  await rejects(harness({ body: new Uint8Array(0) }).loader.load(FILE), /下載內容是空的/);
+});
+
+test('內容讀到一半逾時回報「下載逾時」', async () => {
+  const loader = createImageLoader({
+    profile: profile(),
+    timeoutMs: 30,
+    callTool: async () => ({ data: null, text: info() }),
+    fetcher: async (url, init) => new Response(new ReadableStream({
+      start(c) { c.enqueue(PNG.slice(0, 2)); init.signal.addEventListener('abort', () => c.error(init.signal.reason)); }
+    }), { headers: { 'Content-Type': 'image/png' } })
+  });
+  await rejects(loader.load(FILE), /^下載逾時$/);
 });
