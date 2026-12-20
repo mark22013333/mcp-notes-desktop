@@ -9,7 +9,8 @@ import Image from '@tiptap/extension-image';
 import { MarkdownManager } from '@tiptap/markdown';
 
 const SECRET = /^<secret\b[^>]*>[\s\S]*?<\/secret>/;
-const WHOLE_SECRET = /^<secret\b[^<>]*>[^<>]*<\/secret>$/;
+// raw 必須正好是 Markdown tokenizer 會讀成一個 secret 的整段文字，寫出去再讀回來才會是同一個標籤。
+const isWholeSecret = raw => typeof raw === 'string' && SECRET.exec(raw)?.[0] === raw;
 
 export const Secret = Node.create({
   name: 'secret',
@@ -21,8 +22,8 @@ export const Secret = Node.create({
     return { raw: { default: '' } };
   },
   parseHTML() {
-    // 貼上的 HTML 可以任意構造 data-raw；只接受單一完整的 secret 標籤，否則當成一般文字。
-    return [{ tag: 'span[data-secret]', getAttrs: el => (WHOLE_SECRET.test(el.getAttribute('data-raw') || '') ? { raw: el.getAttribute('data-raw') } : false) }];
+    // 一律保留成 secret 節點；貼上的 data-raw 可以任意構造，是否可寫回交給寫入前檢查，不退化成「••••••」文字。
+    return [{ tag: 'span[data-secret]', getAttrs: el => ({ raw: el.getAttribute('data-raw') ?? '' }) }];
   },
   renderHTML({ node }) {
     return ['span', { 'data-secret': '', 'data-raw': node.attrs.raw, class: 'secret', contenteditable: 'false' }, '••••••'];
@@ -116,12 +117,15 @@ export function createCodec(extensions = pageExtensions()) {
   const toMarkdown = doc => manager.serialize(doc);
   // 寫回前確認輸出的 Markdown 讀回來是同一份文件，避免未跳脫的字元改變結構。
   const toMarkdownChecked = doc => {
+    if (!secretsIntact(doc)) throw new Error('頁面中的密碼標籤已被改動或無法辨識，已停止寫入');
     const markdown = toMarkdown(doc);
     if (JSON.stringify(toDoc(markdown)) !== JSON.stringify(canonical(doc))) throw new Error('這段內容無法無損轉成 Markdown，已停止寫入');
     return markdown;
   };
   return { schema, toDoc, toMarkdown, toMarkdownChecked };
 }
+
+const secretsIntact = node => (node.type !== 'secret' || isWholeSecret(node.attrs?.raw)) && (node.content ?? []).every(secretsIntact);
 
 const TABLE_ROW = /^\|.*\|$/;
 const tableRow = line => line.split(/(?<!\\)\|/).map(cell => {
