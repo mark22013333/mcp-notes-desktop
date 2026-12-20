@@ -1,13 +1,19 @@
-const REF = /^(\s*)- (.*) \(id: ([^,()\s]+)(?:, [^()]*)?\)\s*$/;
+const REF = /^(\s*)- (.*) \(id: ([^,()\s]+)(?:, ([^()]*))?\)\s*$/;
+
+// 參照行括號裡 id 之後的欄位，例如 `locked: no access`；沒有權限的頁面 readNote 會回 Not found。
+function ref(m) {
+  const locked = /(?:^|, )locked: ([^,]+)/.exec(m[4] ?? '');
+  return locked ? { id: m[3], title: m[2], locked: locked[1].trim() } : { id: m[3], title: m[2] };
+}
 
 function parseWorkspaces(text) {
   const workspaces = [];
   for (const line of text.split('\n')) {
     const m = REF.exec(line);
     if (!m) continue;
-    const ref = { id: m[3], title: m[2] };
-    if (!m[1]) workspaces.push({ type: 'workspace', ...ref, pages: [] });
-    else if (workspaces.length) workspaces.at(-1).pages.push(ref);
+    const page = ref(m);
+    if (!m[1]) workspaces.push({ type: 'workspace', id: page.id, title: page.title, pages: [] });
+    else if (workspaces.length) workspaces.at(-1).pages.push(page);
   }
   return workspaces.length ? { workspaces } : null;
 }
@@ -32,7 +38,7 @@ function parsePage(text) {
   let inChildren = false;
   for (const line of text.slice(0, open).split('\n').slice(1)) {
     const child = REF.exec(line);
-    if (inChildren && child) { children.push({ id: child[3], title: child[2] }); continue; }
+    if (inChildren && child) { children.push(ref(child)); continue; }
     const kv = /^([^:]+?):\s?(.*)$/.exec(line);
     if (!kv) continue;
     inChildren = kv[1] === 'child pages';

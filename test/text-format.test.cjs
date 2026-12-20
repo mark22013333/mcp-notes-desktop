@@ -8,6 +8,7 @@ const WORKSPACES = [
   '  - 規格 (草稿) (id: p-2)',
   '- 個人 (id: ws-2, kind: private)',
   '  - (untitled) (id: p-3)',
+  '  - 鎖住的頁 (id: p-4, locked: no access)',
   ''
 ].join('\n');
 
@@ -34,6 +35,7 @@ const PAGE = [
   'child pages:',
   '- 第一週 (id: c-1)',
   '- 第二週 (筆記) (id: c-2)',
+  '- 主管區 (id: c-3, locked: no access)',
   '',
   '<content>',
   '### 章節',
@@ -46,7 +48,7 @@ const PAGE = [
 test('workspace list nests top-level pages under their workspace', () => {
   assert.deepEqual(parseText('spaces', WORKSPACES), { workspaces: [
     { type: 'workspace', id: 'ws-1', title: '研發部', pages: [{ id: 'p-1', title: '週會紀錄' }, { id: 'p-2', title: '規格 (草稿)' }] },
-    { type: 'workspace', id: 'ws-2', title: '個人', pages: [{ id: 'p-3', title: '(untitled)' }] }
+    { type: 'workspace', id: 'ws-2', title: '個人', pages: [{ id: 'p-3', title: '(untitled)' }, { id: 'p-4', title: '鎖住的頁', locked: 'no access' }] }
   ] });
 });
 
@@ -63,7 +65,7 @@ test('page exposes version, children and the markdown inside <content>', () => {
   assert.equal(page.version, 42);
   assert.equal(page.parentId, 'p-1');
   assert.equal(page.meta.updated, '2026-01-02T03:04:05.000Z by 範例');
-  assert.deepEqual(page.children, [{ id: 'c-1', title: '第一週' }, { id: 'c-2', title: '第二週 (筆記)' }]);
+  assert.deepEqual(page.children, [{ id: 'c-1', title: '第一週' }, { id: 'c-2', title: '第二週 (筆記)' }, { id: 'c-3', title: '主管區', locked: 'no access' }]);
   assert.equal(page.markdown, '### 章節\n\n[📝 第一週](https://notes.example.invalid/p/c-1)');
 });
 
