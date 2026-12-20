@@ -145,3 +145,53 @@ test('沒有可去的方向時後退與前進什麼都不做', async () => {
   await actions.forward();
   assert.equal(calls.length, 0);
 });
+
+test('Z → A → 搜尋 → 從結果再開 A：後退回到 Z', async () => {
+  const { store, actions, respond } = harness();
+  respond({ data: page('z') }, { data: page('a') }, { data: { pages: [{ id: 'a', title: 'A' }] } }, { data: page('a') }, { data: page('z') });
+  await actions.openPage('z');
+  await actions.openPage('a');
+  await actions.search('A');
+  await actions.openPage('a');
+  assert.deepEqual(nav(store.get()), { back: ['z'], current: 'a', forward: [] });
+  await actions.back();
+  assert.equal(store.get().view.page.id, 'z');
+});
+
+// 隨機走訪：任何時刻往後或往前都會換到不同的位置；current 為 null（搜尋結果）時任何歷史項目都算不同。
+test('歷史的兩個堆疊頂端永遠不等於目前位置', () => {
+  let seed = 7;
+  const rand = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const ids = [P('a'), P('b'), D('a'), P('c')];
+  let s = initialState;
+  for (let i = 0; i < 5000; i++) {
+    const op = rand(4);
+    if (op === 0) s = visit(s, ids[rand(ids.length)]);
+    else if (op === 1) s = visit(s, null);
+    else if (op === 2 && canGoBack(s)) s = visit(s, s.nav.back.at(-1), 'back');
+    else if (op === 3 && canGoForward(s)) s = visit(s, s.nav.forward.at(-1), 'forward');
+    const { back, current, forward } = s.nav;
+    for (const top of [back.at(-1), forward.at(-1)]) {
+      if (top && current) assert.ok(top.kind !== current.kind || top.id !== current.id, '第 ' + i + ' 步：' + JSON.stringify(s.nav));
+    }
+  }
+});
+
+test('讀取中按後退不先問離開（與停用的按鈕一致）', async () => {
+  const asked = [];
+  const read = deferred();
+  const { store, actions, respond } = harness({ confirm: text => { asked.push(text); return true; } });
+  respond({ data: page('a') }, { data: page('b') }, read.promise);
+  await actions.openPage('a');
+  await actions.openPage('b');
+  actions.edited();
+  const going = actions.openPage('c');
+  assert.equal(asked.length, 1);
+  await actions.back();
+  await actions.forward();
+  await actions.search('x');
+  assert.equal(asked.length, 1);
+  read.resolve({ data: page('c') });
+  await going;
+  assert.equal(store.get().view.page.id, 'c');
+});
