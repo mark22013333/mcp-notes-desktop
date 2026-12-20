@@ -1,7 +1,7 @@
 const {app,BrowserWindow,ipcMain,shell,safeStorage,dialog,Menu,globalShortcut}=require('electron');
 const {join}=require('node:path');
 const fs=require('node:fs/promises');
-const {MCP,oauthLogin,refresh,revoke,validate,verifyProfile,mapAction}=require('./core.cjs');
+const {MCP,oauthLogin,refresh,revoke,validate,verifyProfile,mapAction,unloadHandler}=require('./core.cjs');
 const {parseText}=require('./text-format.cjs');
 let profile;
 let win,creds=null,mcp,queue=Promise.resolve(),loginPending=false;
@@ -33,6 +33,7 @@ async function start(){
   win=new BrowserWindow({width:1240,height:830,minWidth:900,minHeight:650,title:'MCP Notes',backgroundColor:'#f3f4f7',webPreferences:{preload:join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}});
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   win.webContents.on('will-navigate',e=>e.preventDefault());
+  win.webContents.on('will-prevent-unload',unloadHandler(options=>dialog.showMessageBoxSync(win,options)));
   handle('notes:status',()=>({signedIn:!!creds,persistent:storageOK(),configured:!!profile,origin:profile?new URL(profile.server).origin:null}));
   handle('notes:login',async()=>{
     if(!profile)throw Error('請先設定本機 profile.local.json，詳見 README');

@@ -4,7 +4,7 @@ import 'prosemirror-gapcursor/style/gapcursor.css';
 import './style.css';
 import { createStore, createActions } from './renderer/actions.js';
 import { createCodec, pageExtensions } from './renderer/markdown.js';
-import { createPageEditor, createAppendEditor } from './renderer/editor.js';
+import { createPageEditor, createAppendEditor, loadDocument } from './renderer/editor.js';
 import { pageHref, hasUnsavedChanges, isBusy } from './renderer/model.js';
 
 const $ = id => document.getElementById(id);
@@ -63,21 +63,23 @@ function renderRecent(state) {
   }));
 }
 
-const STATE_TEXT = { clean: '已同步', dirty: '有未儲存的變更', saving: '儲存中…' };
+const STATE_TEXT = { clean: '已同步', dirty: '有未儲存的變更', saving: '儲存中…', stale: '已儲存，但重新載入失敗；請按「重新載入」後再編輯' };
 
 function renderPage(view, state) {
   if (shownPage !== view.page) {
     shownPage = view.page;
     $('page-icon').textContent = view.page.icon || '';
     $('page-title').value = view.page.title;
-    editor.commands.setContent(view.page.doc ?? '', { emitUpdate: false });
-    appendEditor.commands.clearContent();
+    loadDocument(editor, view.page.doc);
+    appendEditor.commands.clearContent(true);
   }
-  const editable = view.capability.kind === 'replace' && view.edit !== 'saving';
+  const editable = view.capability.kind === 'replace' && (view.edit === 'clean' || view.edit === 'dirty');
   editor.setEditable(editable, false);
   $('page-title').readOnly = !editable;
   $('append-panel').hidden = view.capability.kind !== 'appendOnly';
-  $('save').hidden = view.capability.kind !== 'replace';
+  $('save').hidden = view.capability.kind !== 'replace' || view.edit === 'stale';
+  $('reload-page').hidden = view.edit !== 'stale';
+  $('reload-page').disabled = isBusy(state);
   $('save').disabled = view.edit !== 'dirty' || isBusy(state);
   $('append').disabled = isBusy(state);
   $('page-state').textContent = view.capability.kind === 'replace' ? STATE_TEXT[view.edit] + '　版本 ' + view.page.version : '唯讀：' + view.capability.reason + '，只能在末端附加內容';
@@ -98,13 +100,18 @@ function cellEditor(row, p) {
   if (p.type === 'select' || p.type === 'status') {
     input = el('select', {}, el('option', { value: '', textContent: '' }), ...p.options.map(o => el('option', { value: o, textContent: o })));
     input.value = p.options.includes(value) ? value : '';
-    input.addEventListener('change', () => actions.editCell({ rowId: row.id, property: p.name, input: input.value }));
   } else {
     input = el('input', { value, placeholder: p.type === 'date' ? 'YYYY-MM-DD' : '' });
-    input.addEventListener('change', () => actions.editCell({ rowId: row.id, property: p.name, input: input.value }));
   }
+  const shown = input.value;
+  input.addEventListener('change', () => editCell(input, shown, { rowId: row.id, property: p.name }));
   input.setAttribute('aria-label', p.name);
   return el('td', {}, input);
+}
+
+// 寫入失敗時把儲存格還原成伺服器的值，畫面才不會顯示沒存進去的內容。
+async function editCell(input, serverValue, target) {
+  if (!(await actions.editCell({ ...target, input: input.value })) && input.isConnected) input.value = serverValue;
 }
 
 function renderDatabase(view) {
@@ -120,7 +127,7 @@ function renderDatabase(view) {
     el('tbody', {}, ...rows.map(row => {
       const title = el('input', { value: row.title, className: 'row-title' });
       title.setAttribute('aria-label', '標題');
-      title.addEventListener('change', () => actions.editCell({ rowId: row.id, property: null, input: title.value }));
+      title.addEventListener('change', () => editCell(title, row.title, { rowId: row.id, property: null }));
       const open = el('button', { type: 'button', className: 'icon', textContent: '↗', title: '開啟此列頁面' });
       open.addEventListener('click', () => actions.openPage(row.id));
       return el('tr', {}, el('td', { className: 'title-cell' }, open, title), ...properties.map(p => cellEditor(row, p)));
@@ -188,7 +195,7 @@ function setupEditors(origin) {
     onPageLink: (target, pos) => { if (origin) pickPageLink(target, pos); },
     onNavigate: id => actions.openPage(id)
   });
-  appendEditor = createAppendEditor({ element: $('append-editor'), origin });
+  appendEditor = createAppendEditor({ element: $('append-editor'), origin, onDraft: has => actions.appendDraft(has) });
 }
 
 const save = () => actions.save({ doc: editor.getJSON(), title: $('page-title').value.trim() });
@@ -202,7 +209,7 @@ $('row-form').addEventListener('submit', e => {
   e.preventDefault();
   const data = Object.fromEntries(new FormData(e.target));
   const { __title: title, ...inputs } = data;
-  actions.addRow({ title: String(title), inputs }).then(() => e.target.reset?.());
+  actions.addRow({ title: String(title), inputs }).then(ok => { if (ok) e.target.reset(); });
 });
 $('page-title').addEventListener('input', () => actions.edited());
 $('save').addEventListener('click', save);
@@ -211,6 +218,7 @@ window.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (!$('save').hidden && !$('save').disabled) save(); }
 });
 window.addEventListener('beforeunload', e => { if (hasUnsavedChanges(store.get())) e.preventDefault(); });
+$('reload-page').addEventListener('click', () => actions.reloadPage());
 window.notes.onQuick(() => $('search').focus());
 
 actions.status().then(s => {

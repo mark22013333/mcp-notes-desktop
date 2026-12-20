@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore, createActions } from '../src/renderer/actions.js';
 import { createCodec } from '../src/renderer/markdown.js';
-import { capability, pageIdFromHref, parseTable, toValue, idFromInput, reduce, initialState } from '../src/renderer/model.js';
+import { capability, pageIdFromHref, parseTable, toValue, idFromInput, reduce, initialState, hasUnsavedChanges } from '../src/renderer/model.js';
 
 const codec = createCodec();
 const ORIGIN = 'https://notes.example.invalid';
@@ -170,6 +170,83 @@ test('頁面連結只認同 origin 的 /p/<id>', () => {
   assert.equal(pageIdFromHref(ORIGIN + '/x/abc', ORIGIN), null);
   assert.equal(pageIdFromHref('javascript:alert(1)', ORIGIN), null);
   assert.equal(idFromInput(' ' + ORIGIN + '/p/abc '), 'abc');
+});
+
+test('原頁有內容、寫回內容是空白時拒絕送出 replace', async () => {
+  const { calls, store, actions } = harness({ readNote: [{ data: page() }] });
+  await actions.openPage('p-1');
+  actions.edited();
+  await actions.save({ doc: doc(''), title: '範例頁' });
+  await actions.save({ doc: doc('  \n\n'), title: '範例頁' });
+  assert.equal(calls.filter(c => c[0] === 'editNote').length, 0);
+  assert.equal(store.get().view.edit, 'dirty');
+  assert.equal(store.get().activity.kind, 'failed');
+  assert.match(store.get().activity.text, /空白/);
+});
+
+test('原本就是空白的頁面可以存成空白以外的內容，也可以維持空白', async () => {
+  const { calls, actions } = harness({ readNote: [{ data: page({ markdown: '', version: 0 }) }, { data: page({ markdown: '', version: 1 }) }], editNote: [{ data: null, text: 'ok' }] });
+  await actions.openPage('p-1');
+  actions.edited();
+  await actions.save({ doc: doc(''), title: '新標題' });
+  assert.deepEqual(calls[1], ['editNote', { noteId: 'p-1', mode: 'replace', version: 0, content: '', title: '新標題' }]);
+});
+
+test('replace 成功但重新讀取失敗：顯示已儲存、不卡在儲存中、要重新載入才能再編輯', async () => {
+  const { calls, store, actions } = harness({ readNote: [{ data: page() }, new Error('timeout'), { data: page({ version: 4, markdown: '# 範例\n\n改過' }) }], editNote: [{ data: null, text: 'ok' }] });
+  await actions.openPage('p-1');
+  actions.edited();
+  await actions.save({ doc: doc('# 範例\n\n改過'), title: '範例頁' });
+  const s = store.get();
+  assert.equal(s.view.edit, 'stale');
+  assert.equal(hasUnsavedChanges(s), false);
+  assert.equal(s.activity.kind, 'info');
+  assert.match(s.activity.text, /已儲存，但重新載入失敗/);
+  actions.edited();
+  await actions.save({ doc: doc('# 範例\n\n再改'), title: '範例頁' });
+  assert.equal(calls.filter(c => c[0] === 'editNote').length, 1);
+  await actions.reloadPage();
+  assert.deepEqual([store.get().view.edit, store.get().view.page.version], ['clean', 4]);
+});
+
+test('append 成功但重新讀取失敗：回報已附加（讓附加區清空），不顯示附加失敗', async () => {
+  const lossy = page({ markdown: '* 星號清單' });
+  const { calls, store, actions } = harness({ readNote: [{ data: lossy }, new Error('timeout')], editNote: [{ data: null, text: 'ok' }] });
+  await actions.openPage('p-1');
+  assert.equal(await actions.append(doc('附加')), true);
+  assert.equal(calls.filter(c => c[0] === 'editNote').length, 1);
+  assert.equal(store.get().activity.kind, 'info');
+  assert.match(store.get().activity.text, /已附加，但重新載入失敗/);
+});
+
+test('附加區有未送出的草稿時離開頁面要確認', async () => {
+  const asked = [];
+  const { calls, store, actions } = harness({ readNote: [{ data: page({ markdown: '* 星號清單' }) }] }, { confirm: t => { asked.push(t); return false; } });
+  await actions.openPage('p-1');
+  actions.appendDraft(true);
+  assert.equal(hasUnsavedChanges(store.get()), true);
+  await actions.openPage('p-2');
+  assert.equal(asked.length, 1);
+  assert.equal(calls.length, 1);
+  actions.appendDraft(false);
+  assert.equal(hasUnsavedChanges(store.get()), false);
+});
+
+test('資料庫：新增列與編輯儲存格回報成敗，讓畫面只在成功時清空表單', async () => {
+  const { calls, actions } = harness({ tableRead: [{ data: tableData }, { data: tableData }], addRecord: [{ data: null, text: 'ok' }], editRecord: [new Error('rejected')] });
+  await actions.openDatabase('t-1');
+  assert.equal(await actions.addRow({ title: '新任務', inputs: { 點數: 'abc' } }), false);
+  assert.equal(calls.filter(c => c[0] === 'addRecord').length, 0);
+  assert.equal(await actions.addRow({ title: '新任務', inputs: { 點數: '1' } }), true);
+  assert.equal(await actions.editCell({ rowId: 'r-1', property: '狀態', input: '完成' }), false);
+});
+
+test('資料庫：寫入成功但重新查詢失敗仍回報成功並提示重新載入', async () => {
+  const { store, actions } = harness({ tableRead: [{ data: tableData }, new Error('timeout')], addRecord: [{ data: null, text: 'ok' }] });
+  await actions.openDatabase('t-1');
+  assert.equal(await actions.addRow({ title: '新任務', inputs: {} }), true);
+  assert.equal(store.get().activity.kind, 'info');
+  assert.match(store.get().activity.text, /已寫入，但重新載入資料表失敗/);
 });
 
 test('reducer 拒絕未知動作，登出清掉頁面狀態', () => {

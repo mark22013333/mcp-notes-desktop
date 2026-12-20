@@ -42,7 +42,7 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
     dispatch({ type: 'openPage', page: { ...page, doc: loaded.doc }, capability: capability(page, loaded.lossless && loaded.doc !== null) });
   }
 
-  return {
+  const actions = {
     async status() {
       const s = await notes.status();
       dispatch({ type: 'status', ...s });
@@ -91,14 +91,24 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
       if (view.kind !== 'page' || view.capability.kind !== 'replace' || view.edit !== 'dirty') return Promise.resolve();
       return task('儲存', async () => {
         const content = codec.toMarkdownChecked(doc);
+        if (!content.trim() && view.page.markdown.trim()) throw new Error('要寫回的內容是空白，但原頁有內容；為避免整頁被清空，已停止儲存');
         dispatch({ type: 'saving' });
         const args = { noteId: view.page.id, mode: 'replace', version: view.page.version, content };
         if (title && title !== view.page.title) args.title = title;
         try { await call('editNote', args); }
         catch (e) { dispatch({ type: 'saveFailed' }); throw e; }
-        show(await readPage(view.page.id));
+        try { show(await readPage(view.page.id)); }
+        catch (e) {
+          dispatch({ type: 'savedStale' });
+          dispatch({ type: 'message', text: '已儲存，但重新載入失敗（' + message(e) + '）。請重新載入此頁後再編輯。', tone: 'error' });
+          return;
+        }
         dispatch({ type: 'message', text: '已儲存。', tone: 'ok' });
       });
+    },
+    reloadPage: () => {
+      const view = get().view;
+      return view.kind === 'page' ? actions.openPage(view.page.id) : Promise.resolve();
     },
     append: doc => {
       const view = get().view;
@@ -107,11 +117,17 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
         const content = codec.toMarkdownChecked(doc);
         if (!content.trim()) throw new Error('請先輸入要附加的內容');
         await call('editNote', { noteId: view.page.id, mode: 'append', content });
-        show(await readPage(view.page.id));
+        // 已寫入就回報成功讓附加區清空；附加沒有版本保護，讓使用者重送會重複附加。
+        try { show(await readPage(view.page.id)); }
+        catch (e) {
+          dispatch({ type: 'message', text: '已附加，但重新載入失敗（' + message(e) + '），請手動重新整理此頁。', tone: 'error' });
+          return true;
+        }
         dispatch({ type: 'message', text: '已附加到頁面末端。', tone: 'ok' });
         return true;
       }).then(Boolean);
     },
+    appendDraft: has => dispatch({ type: 'appendDraft', has }),
     openDatabase: input => {
       if (!leaveOk()) return Promise.resolve();
       return opening('讀取資料庫', async () => {
@@ -137,7 +153,8 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
         if (Object.keys(values).length) args.values = values;
         await call('addRecord', args);
         await reloadTable(view.id);
-      });
+        return true;
+      }).then(Boolean);
     },
     editCell: ({ rowId, property, input }) => {
       const view = get().view;
@@ -154,12 +171,20 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
         }
         await call('editRecord', args);
         await reloadTable(view.id);
-      });
+        return true;
+      }).then(Boolean);
     }
   };
+  return actions;
 
+  // 寫入已成功時，重新查詢失敗不能算成寫入失敗，否則使用者重送會重複新增。
   async function reloadTable(id) {
-    const r = await call('tableRead', { tableId: id, limit: 100 });
+    let r;
+    try { r = await call('tableRead', { tableId: id, limit: 100 }); }
+    catch (e) {
+      dispatch({ type: 'message', text: '已寫入，但重新載入資料表失敗（' + message(e) + '），請重新開啟資料庫。', tone: 'error' });
+      return;
+    }
     const table = parseTable(r.data);
     dispatch({ type: 'openDatabase', id, title: r.data?.title || id, table, raw: table ? null : (r.text || '') });
     dispatch({ type: 'message', text: '已寫入。', tone: 'ok' });

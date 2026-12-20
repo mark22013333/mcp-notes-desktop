@@ -60,7 +60,11 @@ export function reduce(state, action) {
       return { ...state, expanded };
     }
     case 'openPage':
-      return withView(state, { kind: 'page', page: action.page, capability: action.capability, edit: 'clean' });
+      return withView(state, { kind: 'page', page: action.page, capability: action.capability, edit: 'clean', draft: false });
+    case 'appendDraft': {
+      const view = pageView(state);
+      return view && view.draft !== action.has ? withView(state, { ...view, draft: action.has }) : state;
+    }
     case 'edited': {
       const view = pageView(state);
       if (!view || view.edit !== 'clean' || view.capability.kind !== 'replace') return state;
@@ -73,6 +77,11 @@ export function reduce(state, action) {
     case 'saveFailed': {
       const view = pageView(state);
       return view && view.edit === 'saving' ? withView(state, { ...view, edit: 'dirty' }) : state;
+    }
+    // 已寫入但沒拿到新版本：手上的 version 已過期，必須重新載入才能再編輯。
+    case 'savedStale': {
+      const view = pageView(state);
+      return view && view.edit === 'saving' ? withView(state, { ...view, edit: 'stale' }) : state;
     }
     case 'openDatabase': {
       const recentDatabases = [{ id: action.id, title: action.title }, ...state.recentDatabases.filter(d => d.id !== action.id)].slice(0, 10);
@@ -89,7 +98,7 @@ export function reduce(state, action) {
 
 export const isBusy = state => state.activity.kind === 'pending';
 
-export const hasUnsavedChanges =state => state.view.kind === 'page' && state.view.edit !== 'clean';
+export const hasUnsavedChanges = state => state.view.kind === 'page' && (state.view.edit === 'dirty' || state.view.edit === 'saving' || state.view.draft === true);
 
 export function pageIdFromHref(href, origin) {
   if (!origin || typeof href !== 'string') return null;
