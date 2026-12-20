@@ -71,6 +71,22 @@ test('寫入前檢查擋下讀回來會變結構的輸出', () => {
   assert.equal(codec.toMarkdownChecked(paragraph('a * b')), 'a \\* b');
 });
 
+test('含 _ * ~ 的裸網址寫回原樣，不被跳脫成有損', () => {
+  for (const markdown of ['見 https://example.invalid/a_b?x=1*2~3 結束', 'https://example.invalid/snake_case_path']) {
+    const r = load(codec, markdown);
+    assert.equal(r.lossless, true, codec.toMarkdown(r.doc));
+    assert.equal(codec.toMarkdownChecked(r.doc), markdown);
+  }
+});
+
+test('載入時判為可 replace 的頁面，原封不動存回時寫入前檢查也要通過', () => {
+  for (const markdown of ['-', '- ']) {
+    const r = load(codec, markdown);
+    if (r.lossless) assert.doesNotThrow(() => codec.toMarkdownChecked(r.doc), JSON.stringify(markdown));
+  }
+  assert.equal(load(codec, '-').lossless, false);
+});
+
 test('normalize 只容許行尾空白、首尾換行與表格欄寬差異', () => {
   assert.equal(normalize('a  \nb\n\n'), 'a\nb');
   assert.equal(normalize('| a   |\n| ----- |'), normalize('| a |\n| --- |'));

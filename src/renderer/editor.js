@@ -99,6 +99,9 @@ export function createPageEditor({ element, menu, origin, onUpdate, onPageLink, 
   return editor;
 }
 
-export function createAppendEditor({ element, origin }) {
-  return new Editor({ element, injectCSS: false, extensions: pageExtensions({ origin }) });
+// 換頁不是使用者的編輯：進了 undo 歷史的話，按一次 ⌘Z 就會退回上一頁或空白並可被存回。
+export const loadDocument = (editor, doc) => editor.chain().setMeta('addToHistory', false).setContent(doc ?? '', { emitUpdate: false }).run();
+
+export function createAppendEditor({ element, origin, onDraft = () => {} }) {
+  return new Editor({ element, injectCSS: false, extensions: pageExtensions({ origin }), onUpdate: ({ editor }) => onDraft(!editor.isEmpty) });
 }

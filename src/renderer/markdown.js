@@ -9,6 +9,7 @@ import Image from '@tiptap/extension-image';
 import { MarkdownManager } from '@tiptap/markdown';
 
 const SECRET = /^<secret\b[^>]*>[\s\S]*?<\/secret>/;
+const WHOLE_SECRET = /^<secret\b[^<>]*>[^<>]*<\/secret>$/;
 
 export const Secret = Node.create({
   name: 'secret',
@@ -20,7 +21,8 @@ export const Secret = Node.create({
     return { raw: { default: '' } };
   },
   parseHTML() {
-    return [{ tag: 'span[data-secret]', getAttrs: el => ({ raw: el.getAttribute('data-raw') || '' }) }];
+    // 貼上的 HTML 可以任意構造 data-raw；只接受單一完整的 secret 標籤，否則當成一般文字。
+    return [{ tag: 'span[data-secret]', getAttrs: el => (WHOLE_SECRET.test(el.getAttribute('data-raw') || '') ? { raw: el.getAttribute('data-raw') } : false) }];
   },
   renderHTML({ node }) {
     return ['span', { 'data-secret': '', 'data-raw': node.attrs.raw, class: 'secret', contenteditable: 'false' }, '••••••'];
@@ -39,11 +41,13 @@ export const Secret = Node.create({
 });
 
 // GFM 會把裸網址自動轉成連結；序列化時寫回裸網址，否則每頁有網址就變成有損。
+const isBareUrl = (text, href, title) => !title && text === href && /^https?:\/\/\S+$/.test(href);
+
 const PageLink = Link.extend({
   renderMarkdown(node, h, ctx) {
     const href = node.attrs?.href ?? '', title = node.attrs?.title;
     const text = h.renderChildren(node);
-    if (!title && ctx?.meta?.markText === href && /^https?:\/\/\S+$/.test(href)) return text;
+    if (isBareUrl(ctx?.meta?.markText, href, title)) return text;
     return title ? `[${text}](${href} "${String(title).replace(/["\\]/g, '\\$&')}")` : `[${text}](${href})`;
   }
 });
@@ -66,8 +70,12 @@ const displayLink = origin => PageLink.extend({
 
 // CSP 只允許本機圖片；遠端圖片顯示成佔位文字，不發出請求。
 const ImagePlaceholder = Image.extend({
+  parseHTML() {
+    return [{ tag: 'span.image-placeholder[data-src]', getAttrs: el => ({ src: el.getAttribute('data-src'), alt: el.getAttribute('data-alt'), title: el.getAttribute('data-title') }) }, ...(this.parent?.() ?? [])];
+  },
   renderHTML({ node }) {
-    return ['span', { class: 'image-placeholder', title: node.attrs.src || '' }, '圖片：' + (node.attrs.alt || node.attrs.src || '')];
+    const { src, alt, title } = node.attrs;
+    return ['span', { class: 'image-placeholder', 'data-src': src || '', 'data-alt': alt ?? '', ...(title ? { 'data-title': title } : {}) }, '圖片：' + (alt || src || '')];
   }
 });
 
@@ -90,6 +98,12 @@ export function pageExtensions({ origin = null } = {}) {
 export function createCodec(extensions = pageExtensions()) {
   const manager = new MarkdownManager({ extensions, markedOptions: { gfm: true } });
   manager.parseHTMLToken = token => manager.htmlAsLiteralText(token.text || token.raw || '', !!token.block);
+  // 裸網址的文字若照一般文字跳脫，`a_b` 會變成 `a\_b`；連結標記只能決定前後語法，跳脫要在這裡略過。
+  const encodeText = manager.encodeTextForMarkdown.bind(manager);
+  manager.encodeTextForMarkdown = (text, node, parent) => {
+    const link = (node.marks || []).find(m => m.type === 'link');
+    return link && isBareUrl(text, link.attrs?.href, link.attrs?.title) ? text : encodeText(text, node, parent);
+  };
   const schema = getSchema(extensions);
   // 空白頁解析出沒有區塊的 doc，不符合 schema（doc 需要至少一個區塊）；補成合法文件。
   const canonical = json => {
@@ -128,6 +142,7 @@ export function load(codec, markdown) {
   let doc;
   try { doc = codec.toDoc(markdown); } catch { return { doc: null, lossless: false }; }
   let lossless;
-  try { lossless = normalize(codec.toMarkdown(doc)) === normalize(markdown); } catch { lossless = false; }
+  // 也跑寫入前檢查，避免出現「判定可 replace、但每次儲存都被擋」的頁面。
+  try { lossless = normalize(codec.toMarkdownChecked(doc)) === normalize(markdown); } catch { lossless = false; }
   return { doc, lossless };
 }
