@@ -1,5 +1,5 @@
 import { Editor, Extension, createDocument } from '@tiptap/core';
-import { EditorState } from '@tiptap/pm/state';
+import { EditorState, Plugin } from '@tiptap/pm/state';
 import Suggestion from '@tiptap/suggestion';
 import { pageExtensions } from './markdown.js';
 
@@ -84,11 +84,21 @@ function slashMenu(menu, onPageLink) {
   });
 }
 
+// 唯讀期間（讀取中、存檔中、stale、outdated）任何改動文件的 transaction 都擋下：
+// 唯讀時 onUpdate 不回報變更，這種改動會在重載時無聲消失。換頁走 updateState，不是 transaction，不受影響。
+const readOnlyGuard = Extension.create({
+  name: 'readOnlyGuard',
+  addProseMirrorPlugins() {
+    const editor = this.editor;
+    return [new Plugin({ filterTransaction: tr => !tr.docChanged || editor.isEditable })];
+  }
+});
+
 export function createPageEditor({ element, menu, origin, onUpdate, onPageLink, onNavigate }) {
   const editor = new Editor({
     element,
     injectCSS: false,
-    extensions: [...pageExtensions({ origin }), slashMenu(menu, onPageLink)],
+    extensions: [...pageExtensions({ origin }), slashMenu(menu, onPageLink), readOnlyGuard],
     // 唯讀時（讀取中、stale、outdated）仍要能聚焦，使用者才有辦法先複製未存的內容。
     editorProps: { attributes: { tabindex: '0' } },
     onUpdate: ({ editor }) => { if (editor.isEditable) onUpdate(); }
@@ -116,5 +126,5 @@ export function loadDocument(editor, doc) {
 }
 
 export function createAppendEditor({ element, origin, onDraft = () => {} }) {
-  return new Editor({ element, injectCSS: false, extensions: pageExtensions({ origin }), onUpdate: ({ editor }) => onDraft(!editor.isEmpty) });
+  return new Editor({ element, injectCSS: false, extensions: [...pageExtensions({ origin }), readOnlyGuard], onUpdate: ({ editor }) => onDraft(!editor.isEmpty) });
 }

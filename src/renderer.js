@@ -188,6 +188,7 @@ function pickPageLink(target, pos) {
       const b = el('button', { type: 'button', className: 'result' }, el('strong', { textContent: p.title || p.id }), el('small', { textContent: p.path || '' }));
       b.addEventListener('click', () => {
         dialog.close();
+        if (!target.isEditable) { store.dispatch({ type: 'message', text: '編輯器目前無法編輯，頁面連結沒有插入。', tone: 'error' }); return; }
         target.chain().focus().insertContentAt(pos, [{ type: 'text', text: p.title || p.id, marks: [{ type: 'link', attrs: { href: pageHref(store.get().origin, p.id) } }] }, { type: 'text', text: ' ' }]).run();
       });
       return b;
