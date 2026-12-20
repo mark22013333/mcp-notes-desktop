@@ -79,3 +79,21 @@ test('unrecognised text degrades to null so the raw view stays the fallback', ()
   assert.equal(parseText('findNotes', ''), null);
   assert.equal(parseText('tableRead', PAGE), null);
 });
+
+const ATTACHMENT = [
+  'name: 範例圖.png',
+  'content_type: image/png',
+  'size: 2048',
+  'download_url: https://files.example.invalid/blob/abc?sig=xyz&exp=300',
+  'note: 第一個 key: value 才算',
+  'size: 9',
+  ''
+].join('\n');
+
+test('attachment info is parsed from key: value lines, first occurrence wins', () => {
+  assert.deepEqual(parseText('downloadAttachment', ATTACHMENT), {
+    name: '範例圖.png', content_type: 'image/png', size: '2048',
+    download_url: 'https://files.example.invalid/blob/abc?sig=xyz&exp=300', note: '第一個 key: value 才算'
+  });
+  assert.equal(parseText('downloadAttachment', '找不到附件'), null);
+});
