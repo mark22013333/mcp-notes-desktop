@@ -2,6 +2,7 @@ const {app,BrowserWindow,ipcMain,shell,safeStorage,dialog,Menu,globalShortcut}=r
 const {join}=require('node:path');
 const fs=require('node:fs/promises');
 const {MCP,oauthLogin,refresh,revoke,validate,verifyProfile,mapAction}=require('./core.cjs');
+const {parseText}=require('./text-format.cjs');
 let profile;
 let win,creds=null,mcp,queue=Promise.resolve(),loginPending=false;
 const secretFile=()=>join(app.getPath('userData'),'session.enc');
@@ -53,7 +54,9 @@ async function start(){
       const response=await dialog.showMessageBox(win,{type:args.mode==='replace'?'warning':'question',buttons:['取消','確認寫入'],defaultId:0,cancelId:0,title:'確認 MCP 伺服器 寫入',message:args.mode==='replace'?'以指定版本覆蓋整頁 Markdown？':'將資料寫入設定的 MCP 伺服器？',detail:'工具：'+name+'\n目標：'+target+'\n'+(args.mode==='replace'?'不會使用 force。版本不符時由伺服器拒絕。':'操作將使用目前授權的帳號。')});
       if(response.response!==1)throw new Error('已取消寫入');
     }
-    const mapped=mapAction(profile,name,args);return mcp.call(mapped.name,mapped.args);
+    const mapped=mapAction(profile,name,args);const result=await mcp.call(mapped.name,mapped.args);
+    if(result.data===null)result.data=parseText(name,result.text);
+    return result;
   });
   await win.loadFile(join(__dirname,'index.html'));
   Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'MCP Notes',submenu:[{role:'about'},{type:'separator'},{role:'quit'}]},{label:'編輯',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},{label:'視窗',submenu:[{role:'minimize'},{role:'close'}]}]));
