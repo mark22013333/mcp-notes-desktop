@@ -83,6 +83,8 @@ export function reduce(state, action) {
       const view = pageView(state);
       return view && view.edit === 'saving' ? withView(state, { ...view, edit: 'stale' }) : state;
     }
+    case 'expand':
+      return state.expanded.has(action.id) ? state : { ...state, expanded: new Set(state.expanded).add(action.id) };
     case 'openDatabase': {
       const recentDatabases = [{ id: action.id, title: action.title }, ...state.recentDatabases.filter(d => d.id !== action.id)].slice(0, 10);
       return { ...withView(state, { kind: 'database', id: action.id, table: action.table, raw: action.raw }), recentDatabases };
@@ -110,6 +112,26 @@ export function pageIdFromHref(href, origin) {
 }
 
 export const pageHref = (origin, id) => origin + '/p/' + encodeURIComponent(id);
+
+// createNote 的回應格式未知：先找回應裡唯一一個新的頁面 id，再退回比對重新載入前後的子頁清單；認不出就回 null。
+export function createdPageId(response, { origin, exclude, before, after, title }) {
+  const usable = id => typeof id === 'string' && id !== '' && !exclude.has(id) && !before?.has(id);
+  const found = new Set();
+  const add = id => { if (usable(id)) found.add(id); };
+  const data = response?.data;
+  if (data && typeof data === 'object') {
+    add(data.id);
+    if (Array.isArray(data.pages)) for (const p of data.pages) add(p?.id);
+  }
+  const text = typeof response?.text === 'string' ? response.text : '';
+  for (const href of text.match(/https?:\/\/[^\s)\]>"'<]+/g) ?? []) add(pageIdFromHref(href.replace(/[.,:;!?]+$/, ''), origin));
+  for (const m of text.matchAll(/\(id: ([^,()\s]+)/g)) add(m[1]);
+  if (found.size === 1) return [...found][0];
+  if (!before || !after) return null;
+  const fresh = after.filter(p => usable(p.id));
+  const pick = fresh.length > 1 ? fresh.filter(p => p.title === title) : fresh;
+  return pick.length === 1 ? pick[0].id : null;
+}
 
 const text = v => (v === null || v === undefined ? '' : typeof v === 'string' ? v : Array.isArray(v) ? v.map(text).join(', ') : typeof v === 'object' ? text(v.name ?? v.title ?? v.value ?? JSON.stringify(v)) : String(v));
 const CHOICE = new Set(['select', 'status', 'multi_select']);

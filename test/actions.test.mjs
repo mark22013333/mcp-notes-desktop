@@ -249,6 +249,66 @@ test('資料庫：寫入成功但重新查詢失敗仍回報成功並提示重�
   assert.match(store.get().activity.text, /已寫入，但重新載入資料表失敗/);
 });
 
+const spaces = pages => ({ data: { workspaces: [{ type: 'workspace', id: 'w-1', title: '工作區', pages }] } });
+
+test('新增頁面：在工作區下新增，從重新載入的清單找到唯一的新頁並開啟', async () => {
+  const { calls, store, actions } = harness({
+    spaces: [spaces([{ id: 'p-1', title: '舊頁' }]), spaces([{ id: 'p-1', title: '舊頁' }, { id: 'p-new', title: '新頁' }])],
+    createNote: [{ data: null, text: '無法辨識的回應' }],
+    readNote: [{ data: page({ id: 'p-new', title: '新頁', markdown: '' }) }]
+  });
+  await actions.loadWorkspaces();
+  assert.equal(await actions.createPage({ target: { spaceId: 'w-1' }, title: ' 新頁 ' }), true);
+  assert.deepEqual(calls[1], ['createNote', { spaceId: 'w-1', pages: [{ title: '新頁' }] }]);
+  assert.deepEqual(calls.map(c => c[0]), ['spaces', 'createNote', 'spaces', 'readNote']);
+  assert.equal(store.get().view.page.id, 'p-new');
+});
+
+test('新增子頁面：回應裡有唯一一個頁面網址就開它，並展開父頁', async () => {
+  const { calls, store, actions } = harness({
+    readNote: [{ data: page() }, { data: page({ children: [{ id: 'c-9', title: '子頁' }] }) }, { data: page({ id: 'c-9', title: '子頁', parentId: 'p-1', markdown: '' }) }],
+    createNote: [{ data: null, text: 'Created 1 page under ' + ORIGIN + '/p/p-1:\n- 子頁 ' + ORIGIN + '/p/c-9' }]
+  });
+  await actions.openPage('p-1');
+  assert.equal(await actions.createPage({ target: { parentId: 'p-1' }, title: '子頁' }), true);
+  assert.deepEqual(calls[1], ['createNote', { parentId: 'p-1', pages: [{ title: '子頁' }] }]);
+  assert.equal(calls[3][1].id, 'c-9');
+  assert.equal(store.get().view.page.id, 'c-9');
+  assert.equal(store.get().expanded.has('p-1'), true);
+});
+
+test('新增頁面：認不出新頁 id 時只重新整理清單並提示，不亂開', async () => {
+  const { calls, store, actions } = harness({
+    spaces: [spaces([]), spaces([{ id: 'a', title: '甲' }, { id: 'b', title: '乙' }])],
+    createNote: [{ data: null, text: 'ok' }]
+  });
+  await actions.loadWorkspaces();
+  assert.equal(await actions.createPage({ target: { spaceId: 'w-1' }, title: '丙' }), true);
+  assert.equal(calls.some(c => c[0] === 'readNote'), false);
+  assert.equal(store.get().view.kind, 'empty');
+  assert.match(store.get().activity.text, /已建立/);
+});
+
+test('新增頁面：目前頁面有未存變更時不自動開新頁', async () => {
+  const { calls, store, actions } = harness({
+    readNote: [{ data: page() }, { data: page({ children: [{ id: 'c-1', title: '新' }] }) }],
+    createNote: [{ data: { id: 'c-1' }, text: '' }]
+  });
+  await actions.openPage('p-1');
+  actions.edited();
+  assert.equal(await actions.createPage({ target: { parentId: 'p-1' }, title: '新' }), true);
+  assert.equal(calls.length, 3);
+  assert.deepEqual([store.get().view.page.id, store.get().view.edit], ['p-1', 'dirty']);
+  assert.match(store.get().activity.text, /未存變更/);
+});
+
+test('新增頁面：標題空白或寫入失敗回報失敗', async () => {
+  const { calls, actions } = harness({ createNote: [new Error('已取消寫入')] });
+  assert.equal(await actions.createPage({ target: { spaceId: 'w-1' }, title: '  ' }), false);
+  assert.equal(calls.length, 0);
+  assert.equal(await actions.createPage({ target: { spaceId: 'w-1' }, title: '新' }), false);
+});
+
 test('reducer 拒絕未知動作，登出清掉頁面狀態', () => {
   assert.throws(() => reduce(initialState, { type: 'nope' }));
   const s = reduce({ ...initialState, auth: 'signedIn', view: { kind: 'search', query: 'a', results: [] } }, { type: 'signedOut' });

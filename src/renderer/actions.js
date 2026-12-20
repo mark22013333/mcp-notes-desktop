@@ -1,4 +1,4 @@
-import { reduce, initialState, capability, parseTable, toValue, idFromInput, hasUnsavedChanges, isBusy } from './model.js';
+import { reduce, initialState, capability, parseTable, toValue, idFromInput, hasUnsavedChanges, isBusy, createdPageId } from './model.js';
 import { load } from './markdown.js';
 
 const message = e => String(e?.message || e).replace(/^Error invoking remote method '[^']+': Error: /, '');
@@ -128,6 +128,29 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
       }).then(Boolean);
     },
     appendDraft: has => dispatch({ type: 'appendDraft', has }),
+    createPage: ({ target, title }) => task('新增頁面', async () => {
+      const name = String(title).trim();
+      if (!name) throw new Error('請輸入頁面標題');
+      const parentId = target.parentId ?? target.spaceId;
+      const before = childrenOf(target);
+      const response = await call('createNote', { ...target, pages: [{ title: name }] });
+      let after;
+      try { after = await reloadChildren(target); }
+      catch (e) {
+        dispatch({ type: 'message', text: '已建立「' + name + '」，但重新載入清單失敗（' + message(e) + '）。', tone: 'error' });
+        return true;
+      }
+      const id = createdPageId(response, { origin: get().origin, exclude: new Set([parentId]), before: before && new Set(before.map(p => p.id)), after, title: name });
+      if (!id) { dispatch({ type: 'message', text: '已建立「' + name + '」，已重新整理清單，請從側欄開啟。', tone: 'ok' }); return true; }
+      if (hasUnsavedChanges(get())) { dispatch({ type: 'message', text: '已建立「' + name + '」。目前頁面有未存變更，未自動開啟。', tone: 'ok' }); return true; }
+      try { show(await readPage(id)); }
+      catch (e) {
+        dispatch({ type: 'message', text: '已建立「' + name + '」，但開啟失敗（' + message(e) + '）。', tone: 'error' });
+        return true;
+      }
+      dispatch({ type: 'message', text: '已建立並開啟「' + name + '」。', tone: 'ok' });
+      return true;
+    }).then(Boolean),
     openDatabase: input => {
       if (!leaveOk()) return Promise.resolve();
       return opening('讀取資料庫', async () => {
@@ -188,5 +211,22 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
     const table = parseTable(r.data);
     dispatch({ type: 'openDatabase', id, title: r.data?.title || id, table, raw: table ? null : (r.text || '') });
     dispatch({ type: 'message', text: '已寫入。', tone: 'ok' });
+  }
+
+  function childrenOf({ spaceId, parentId }) {
+    if (spaceId) return get().workspaces.find(w => w.id === spaceId)?.pages ?? null;
+    return get().pages.get(parentId)?.children ?? null;
+  }
+
+  async function reloadChildren({ spaceId, parentId }) {
+    if (spaceId) {
+      const r = await call('spaces', {});
+      if (!Array.isArray(r.data?.workspaces)) throw new Error('無法辨識工作區清單格式');
+      dispatch({ type: 'workspaces', workspaces: r.data.workspaces });
+      return r.data.workspaces.find(w => w.id === spaceId)?.pages ?? [];
+    }
+    const page = await readPage(parentId);
+    dispatch({ type: 'expand', id: parentId });
+    return page.children;
   }
 }

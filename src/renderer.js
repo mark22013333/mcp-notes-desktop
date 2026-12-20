@@ -51,8 +51,15 @@ function renderTree(state) {
     return out;
   };
   tree.replaceChildren(...state.workspaces.map(ws => el('div', { className: 'workspace' },
-    el('div', { className: 'ws-title', textContent: ws.title || ws.id }),
+    workspaceTitle(ws),
     ...ws.pages.flatMap(p => node(p, 0, new Set())))));
+}
+
+function workspaceTitle(ws) {
+  const add = el('button', { type: 'button', className: 'icon', textContent: '＋', title: '新增頁面' });
+  add.setAttribute('aria-label', '在「' + (ws.title || ws.id) + '」新增頁面');
+  add.addEventListener('click', () => openCreate({ spaceId: ws.id }, '新增頁面到工作區「' + (ws.title || ws.id) + '」'));
+  return el('div', { className: 'ws-title' }, el('span', { textContent: ws.title || ws.id }), add);
 }
 
 function renderRecent(state) {
@@ -80,6 +87,7 @@ function renderPage(view, state) {
   $('save').hidden = view.capability.kind !== 'replace' || view.edit === 'stale';
   $('reload-page').hidden = view.edit !== 'stale';
   $('reload-page').disabled = isBusy(state);
+  $('new-child').disabled = isBusy(state);
   $('save').disabled = view.edit !== 'dirty' || isBusy(state);
   $('append').disabled = isBusy(state);
   $('page-state').textContent = view.capability.kind === 'replace' ? STATE_TEXT[view.edit] + '　版本 ' + view.page.version : '唯讀：' + view.capability.reason + '，只能在末端附加內容';
@@ -198,6 +206,26 @@ function setupEditors(origin) {
   appendEditor = createAppendEditor({ element: $('append-editor'), origin, onDraft: has => actions.appendDraft(has) });
 }
 
+function openCreate(target, label) {
+  const dialog = $('create-dialog');
+  dialog.target = target;
+  $('create-label').textContent = label;
+  $('create-title').value = '';
+  $('create-error').textContent = '';
+  if (!dialog.open) dialog.showModal();
+  $('create-title').focus();
+}
+
+// ⌥⇧N：目前有開頁就新增到它底下，否則新增到第一個工作區（對話框標出目標）。
+function quickCreate() {
+  const s = store.get();
+  if (s.auth !== 'signedIn') { store.dispatch({ type: 'message', text: '請先登入。', tone: 'error' }); return; }
+  if (s.view.kind === 'page') { openCreate({ parentId: s.view.page.id }, '新增子頁面到「' + (s.view.page.title || s.view.page.id) + '」'); return; }
+  const ws = s.workspaces[0];
+  if (!ws) { store.dispatch({ type: 'message', text: '尚未載入工作區，無法快速新增。', tone: 'error' }); return; }
+  openCreate({ spaceId: ws.id }, '新增頁面到工作區「' + (ws.title || ws.id) + '」');
+}
+
 const save = () => actions.save({ doc: editor.getJSON(), title: $('page-title').value.trim() });
 
 $('login').addEventListener('click', async () => { await actions.login(); if (store.get().auth === 'signedIn') actions.loadWorkspaces(); });
@@ -219,7 +247,18 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('beforeunload', e => { if (hasUnsavedChanges(store.get())) e.preventDefault(); });
 $('reload-page').addEventListener('click', () => actions.reloadPage());
-window.notes.onQuick(() => $('search').focus());
+$('new-child').addEventListener('click', () => { const v = store.get().view; if (v.kind === 'page') openCreate({ parentId: v.page.id }, '新增子頁面到「' + (v.page.title || v.page.id) + '」'); });
+$('create-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const dialog = $('create-dialog');
+  if (!dialog.target) return;
+  $('create-error').textContent = '';
+  if (await actions.createPage({ target: dialog.target, title: $('create-title').value })) { dialog.close(); return; }
+  const a = store.get().activity;
+  $('create-error').textContent = a.kind === 'failed' ? a.text : '目前有其他動作進行中，請稍後再試';
+});
+$('create-cancel').addEventListener('click', () => $('create-dialog').close());
+window.notes.onQuick(quickCreate);
 
 actions.status().then(s => {
   setupEditors(s.origin ?? null);
