@@ -69,10 +69,17 @@ const displayLink = origin => PageLink.extend({
   }
 });
 
+// 貼上與拖放的 HTML 可以任意構造：圖片只收 http(s) 網址，data URL、大小寫變形或其他協定一律不成為圖片節點。
+const isHttpSrc = src => typeof src === 'string' && /^https?:\/\//i.test(src);
+const isDataSrc = src => typeof src === 'string' && /^\s*data:/i.test(src);
+
 // CSP 只允許本機圖片；遠端圖片顯示成佔位文字，不發出請求。
 const ImagePlaceholder = Image.extend({
   parseHTML() {
-    return [{ tag: 'span.image-placeholder[data-src]', getAttrs: el => ({ src: el.getAttribute('data-src'), alt: el.getAttribute('data-alt'), title: el.getAttribute('data-title') }) }, ...(this.parent?.() ?? [])];
+    return [
+      { tag: 'span.image-placeholder[data-src]', getAttrs: el => (isHttpSrc(el.getAttribute('data-src')) ? { src: el.getAttribute('data-src'), alt: el.getAttribute('data-alt'), title: el.getAttribute('data-title') } : false) },
+      { tag: 'img[src]', getAttrs: el => (isHttpSrc(el.getAttribute('src')) ? null : false) }
+    ];
   },
   renderHTML({ node }) {
     const { src, alt, title } = node.attrs;
@@ -82,10 +89,21 @@ const ImagePlaceholder = Image.extend({
 
 const isImageData = src => typeof src === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(src);
 
+// 一次只向主程序要一張；輪到時 NodeView 已被移除（換頁、刪掉）就不送出。
+function oneAtATime(load) {
+  let turn = Promise.resolve();
+  return (src, isAlive) => {
+    const result = turn.then(() => (isAlive() ? load(src) : null));
+    turn = result.catch(() => {});
+    return result;
+  };
+}
+
 // 顯示層：圖片節點的 src 永遠是原始網址，data URL 只放在畫面上的 <img>，不進文件模型。
 // 取圖交給主程序（loadImage 回 {src} 或 {error}）；失敗時保留佔位並寫出原因。
 const displayImage = loadImage => ImagePlaceholder.extend({
   addNodeView() {
+    const request = oneAtATime(loadImage);
     return ({ node }) => {
       const { src, alt, title } = node.attrs;
       const label = alt || src || '';
@@ -99,7 +117,7 @@ const displayImage = loadImage => ImagePlaceholder.extend({
       };
       placeholder('圖片載入中：' + label);
       let alive = true;
-      Promise.resolve().then(() => loadImage(src)).then(r => {
+      request(src, () => alive).then(r => {
         if (!alive) return;
         if (!isImageData(r?.src)) { placeholder('圖片：' + label + '（' + (r?.error || '無法載入') + '）'); return; }
         const img = document.createElement('img');
@@ -158,6 +176,7 @@ export function createCodec(extensions = pageExtensions()) {
   // 寫回前確認輸出的 Markdown 讀回來是同一份文件，避免未跳脫的字元改變結構。
   const toMarkdownChecked = doc => {
     if (!secretsIntact(doc)) throw new Error('頁面中的密碼標籤已被改動或無法辨識，已停止寫入');
+    if (hasDataImage(doc)) throw new Error('頁面含有 data URL 圖片，已停止寫入');
     const markdown = toMarkdown(doc);
     if (JSON.stringify(toDoc(markdown)) !== JSON.stringify(canonical(doc))) throw new Error('這段內容無法無損轉成 Markdown，已停止寫入');
     return markdown;
@@ -166,6 +185,7 @@ export function createCodec(extensions = pageExtensions()) {
 }
 
 const secretsIntact = node => (node.type !== 'secret' || isWholeSecret(node.attrs?.raw)) && (node.content ?? []).every(secretsIntact);
+const hasDataImage = node => (node.type === 'image' && isDataSrc(node.attrs?.src)) || (node.content ?? []).some(hasDataImage);
 
 const TABLE_ROW = /^\|.*\|$/;
 const tableRow = line => line.split(/(?<!\\)\|/).map(cell => {
