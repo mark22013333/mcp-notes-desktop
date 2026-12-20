@@ -1,4 +1,5 @@
-import { Node, getSchema } from '@tiptap/core';
+import { Node, getSchema, mergeAttributes } from '@tiptap/core';
+import { pageIdFromHref } from './model.js';
 import { Node as PMNode } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
 import { TaskList, TaskItem } from '@tiptap/extension-list';
@@ -52,19 +53,36 @@ const PageTable = Table.extend({
   renderMarkdown: (node, h) => renderTableToMarkdown(node, h).replace(/^\n+|\n+$/g, '')
 });
 
-export const LINK_PROTOCOLS = ['http', 'https', 'mailto'];
+export const allowedHref = href => typeof href === 'string' && /^(https?:\/\/|mailto:)/i.test(href.trim());
 
-export function pageExtensions() {
+// 編輯器顯示用：同 origin 的 /p/<id> 標成頁面連結；不允許的協定不輸出 href。
+const displayLink = origin => PageLink.extend({
+  renderHTML({ HTMLAttributes }) {
+    const href = allowedHref(HTMLAttributes.href) ? HTMLAttributes.href : '';
+    const id = pageIdFromHref(href, origin);
+    return ['a', mergeAttributes(HTMLAttributes, { href, rel: 'noreferrer', ...(id ? { 'data-page-id': id, class: 'page-link' } : {}) }), 0];
+  }
+});
+
+// CSP 只允許本機圖片；遠端圖片顯示成佔位文字，不發出請求。
+const ImagePlaceholder = Image.extend({
+  renderHTML({ node }) {
+    return ['span', { class: 'image-placeholder', title: node.attrs.src || '' }, '圖片：' + (node.attrs.alt || node.attrs.src || '')];
+  }
+});
+
+export function pageExtensions({ origin = null } = {}) {
+  const link = origin ? displayLink(origin) : PageLink;
   return [
     StarterKit.configure({ trailingNode: false, link: false }),
-    PageLink.configure({ openOnClick: false, autolink: false, linkOnPaste: false, protocols: LINK_PROTOCOLS }),
+    link.configure({ openOnClick: false, autolink: false, linkOnPaste: false, isAllowedUri: allowedHref }),
     TaskList,
     TaskItem.configure({ nested: true }),
     PageTable.configure({ resizable: false }),
     TableRow,
     TableHeader,
     TableCell,
-    Image.configure({ inline: false }),
+    ImagePlaceholder.configure({ inline: false }),
     Secret
   ];
 }
@@ -73,7 +91,13 @@ export function createCodec(extensions = pageExtensions()) {
   const manager = new MarkdownManager({ extensions, markedOptions: { gfm: true } });
   manager.parseHTMLToken = token => manager.htmlAsLiteralText(token.text || token.raw || '', !!token.block);
   const schema = getSchema(extensions);
-  const canonical = doc => PMNode.fromJSON(schema, doc).toJSON();
+  // 空白頁解析出沒有區塊的 doc，不符合 schema（doc 需要至少一個區塊）；補成合法文件。
+  const canonical = json => {
+    const node = PMNode.fromJSON(schema, json);
+    const filled = node.type.createAndFill(node.attrs, node.content) ?? node;
+    filled.check();
+    return filled.toJSON();
+  };
   const toDoc = markdown => canonical(manager.parse(markdown));
   const toMarkdown = doc => manager.serialize(doc);
   // 寫回前確認輸出的 Markdown 讀回來是同一份文件，避免未跳脫的字元改變結構。

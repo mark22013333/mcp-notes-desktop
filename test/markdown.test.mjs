@@ -31,6 +31,13 @@ for (const [name, markdown] of Object.entries(lossless)) {
   });
 }
 
+test('空白頁載入成合法文件且可無損 replace', () => {
+  const r = load(codec, '');
+  assert.equal(r.lossless, true);
+  assert.deepEqual(r.doc, { type: 'doc', content: [{ type: 'paragraph' }] });
+  assert.equal(codec.toMarkdownChecked(r.doc), '');
+});
+
 test('secret 標籤成為不可編輯的 atom 節點並逐字輸出', () => {
   const raw = '<secret id="s-9" data-x="1">••••••</secret>';
   const { doc } = load(codec, '密碼 ' + raw);

@@ -33,7 +33,7 @@ async function start(){
   win=new BrowserWindow({width:1240,height:830,minWidth:900,minHeight:650,title:'MCP Notes',backgroundColor:'#f3f4f7',webPreferences:{preload:join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}});
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   win.webContents.on('will-navigate',e=>e.preventDefault());
-  handle('notes:status',()=>({signedIn:!!creds,persistent:storageOK(),configured:!!profile}));
+  handle('notes:status',()=>({signedIn:!!creds,persistent:storageOK(),configured:!!profile,origin:profile?new URL(profile.server).origin:null}));
   handle('notes:login',async()=>{
     if(!profile)throw Error('請先設定本機 profile.local.json，詳見 README');
     if(loginPending)throw new Error('登入進行中');
@@ -58,7 +58,7 @@ async function start(){
     if(result.data===null)result.data=parseText(name,result.text);
     return result;
   });
-  await win.loadFile(join(__dirname,'index.html'));
+  await win.loadFile(join(__dirname,'..','renderer-dist','index.html'));
   Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'MCP Notes',submenu:[{role:'about'},{type:'separator'},{role:'quit'}]},{label:'編輯',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},{label:'視窗',submenu:[{role:'minimize'},{role:'close'}]}]));
   globalShortcut.register('Alt+Shift+N',()=>{if(!win||win.isDestroyed())return;win.show();win.focus();win.webContents.send('notes:quick');});
 }

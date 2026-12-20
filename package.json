@@ -6,9 +6,10 @@
   "type": "module",
   "main": "src/main.cjs",
   "scripts": {
-    "start": "electron .",
+    "start": "vite build && electron .",
     "test": "node --test test/*.test.cjs test/*.test.mjs",
-    "dist:mac": "electron-builder --mac dmg --arm64"
+    "dist:mac": "vite build && electron-builder --mac dmg --arm64",
+    "build": "vite build"
   },
   "devDependencies": {
     "@tiptap/core": "^3.35.3",
@@ -28,7 +29,8 @@
     "appId": "org.local.mcpnotes",
     "productName": "MCP Notes",
     "files": [
-      "src/**/*",
+      "src/*.cjs",
+      "renderer-dist/**/*",
       "package.json"
     ],
     "mac": {

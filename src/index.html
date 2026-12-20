@@ -1,35 +1,60 @@
 <!doctype html>
 <html lang="zh-Hant">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><title>MCP Notes</title><link rel="stylesheet" href="style.css"></head>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>MCP Notes</title>
+<script type="module" src="./renderer.js"></script>
+</head>
 <body>
-<header><div class="brand"><span class="logo">M</span><div><strong>MCP Notes</strong><small>企業筆記桌面工作區</small></div></div><div class="actions"><span id="connection" class="pill">未登入</span><button id="login">登入 MCP 伺服器</button><button id="logout" class="secondary" hidden>登出</button></div></header>
+<header>
+  <div class="brand"><span class="logo">M</span><strong>MCP Notes</strong></div>
+  <form id="search-form" class="search"><input id="search" type="search" placeholder="搜尋頁面" maxlength="100" autocomplete="off"><button type="submit" class="secondary">搜尋</button></form>
+  <div class="actions"><span id="busy" role="status"></span><span id="connection" class="pill">未登入</span><button id="login">登入</button><button id="logout" class="secondary" hidden>登出</button></div>
+</header>
 <div class="layout">
-<aside>
-<div class="section-label">工作區</div>
-<button id="workspaces" class="nav">▤　列出工作區</button>
-<button id="new" class="nav selected">＋　新增筆記</button>
-<button id="tools" class="nav">⌘　工具清單</button>
-<div class="section-label top">搜尋筆記</div>
-<form id="search-form"><input id="search" placeholder="搜尋標題或內文" maxlength="100" required><button type="submit" class="secondary">搜尋</button></form>
-<div class="section-label top">搜尋與工作區結果</div><div id="items" class="items"><p class="muted">登入後搜尋或載入工作區。</p></div>
-</aside>
-<main>
-<div class="headline"><div><div class="eyebrow">筆記工作區</div><h1 id="heading">新增筆記</h1></div><span id="busy" role="status"></span></div>
-<div id="notice" role="status">請先登入MCP 伺服器。</div>
-<section id="editor" class="panel">
-<div class="tabs"><button data-mode="create" class="tab active">新增</button><button data-mode="read" class="tab">閱讀</button><button data-mode="append" class="tab">附加</button><button data-mode="replace" class="tab">覆蓋</button></div>
-<div id="location-row" class="form-row"><label for="target-type">儲存位置</label><select id="target-type"><option value="spaceId">工作區第一層</option><option value="parentId">指定父頁面</option></select><input id="target" placeholder="工作區 ID 或父頁面 ID／網址"></div>
-<div id="page-row" class="form-row" hidden><label for="page">頁面 ID / URL</label><input id="page" placeholder="貼上 MCP 伺服器 頁面 ID 或 URL"><button id="fetch" class="secondary">讀取</button></div>
-<div id="title-row"><label for="title">標題</label><input id="title" class="title-input" placeholder="輸入筆記標題" maxlength="500"></div>
-<div id="version-row" hidden><label>版本</label><span id="version">尚未讀取</span><p class="muted">僅允許由 fetch 的結構化資料取得版本與 Markdown；未識別格式時停用覆蓋。</p></div>
-<div class="editor-bar"><label for="body">Markdown</label><div class="format"><button data-insert="# 標題\n">H1</button><button data-insert="**粗體**">B</button><button data-insert="- 項目\n">清單</button><button data-insert="- [ ] 待辦\n">待辦</button><button data-insert="```java\n\n```\n">程式碼</button></div></div>
-<textarea id="body" placeholder="從這裡開始記錄你的技術筆記…"></textarea>
-<div class="savebar"><span id="mode-hint" class="muted">寫入前會要求確認</span><button id="save">新增至 MCP 伺服器</button></div>
-</section>
-<details class="panel" id="db-panel"><summary>資料庫與資料列</summary><div class="form-row"><label>資料庫 ID / URL</label><input id="database" placeholder="資料庫 ID 或 URL"><button id="db-query" class="secondary">查詢</button></div><div class="form-row"><label>資料列 ID / URL</label><input id="row-id" placeholder="更新資料列時必填"></div><label>資料列標題（更新時可留空）</label><input id="row-title" maxlength="500"><label>欄位值 JSON</label><textarea id="row-values" class="smallarea" placeholder='{"狀態":"待處理"}'></textarea><div class="savebar"><button id="row-create">新增資料列</button><button id="row-update" class="secondary">更新資料列</button></div></details>
-<details class="panel" id="raw-panel"><summary>伺服器回應 / 原始資料</summary><p class="muted">伺服器可能未提供 outputSchema；若回應無法自動解析，可在此複製頁面或工作區 ID。</p><pre id="raw">尚未呼叫 MCP。</pre></details>
-</main>
+  <aside>
+    <div class="section-label"><span>工作區</span><button id="reload-tree" class="icon" title="重新載入工作區">↻</button></div>
+    <nav id="tree" class="tree"><p class="muted">登入後載入工作區。</p></nav>
+    <div class="section-label"><span>資料庫</span></div>
+    <form id="db-form" class="db-form"><input id="db-input" placeholder="資料庫 ID 或網址" autocomplete="off"><button type="submit" class="secondary">開啟</button></form>
+    <nav id="recent-dbs" class="tree"></nav>
+  </aside>
+  <main>
+    <div id="notice" role="status"></div>
+    <section id="empty-view" class="view"><p class="muted">從左側選一頁，或用上方搜尋。</p></section>
+    <section id="page-view" class="view" hidden>
+      <div class="page-head">
+        <span id="page-icon" class="page-icon"></span>
+        <input id="page-title" class="page-title" maxlength="500" aria-label="頁面標題">
+      </div>
+      <div class="page-bar"><span id="page-state" class="muted"></span><button id="save">儲存</button></div>
+      <div id="editor" class="editor"></div>
+      <div id="append-panel" class="append" hidden>
+        <div class="section-label"><span>附加到頁面末端</span></div>
+        <div id="append-editor" class="editor small"></div>
+        <div class="page-bar"><span class="muted">只會在原內容後追加，不修改既有內容。</span><button id="append">附加</button></div>
+      </div>
+    </section>
+    <section id="failed-view" class="view" hidden><p id="failed-text" class="error"></p><p class="muted">可以從左側或搜尋開啟其他頁面。</p></section>
+    <section id="search-view" class="view" hidden><h2 id="search-heading"></h2><div id="search-results" class="results"></div></section>
+    <section id="database-view" class="view" hidden>
+      <h2 id="db-title"></h2>
+      <div class="table-wrap"><table id="db-table"></table></div>
+      <form id="row-form" class="row-form"></form>
+      <pre id="db-raw" hidden></pre>
+    </section>
+  </main>
 </div>
-<footer><span>MCP · HTTPS · OAuth PKCE · 本機處理</span><span>⌥ ⇧ N 快速新增</span></footer>
-<script src="renderer.js"></script>
-</body></html>
+<div id="slash-menu" class="slash-menu" hidden></div>
+<dialog id="link-picker">
+  <form id="link-form" method="dialog" class="picker">
+    <label for="link-query">插入頁面連結</label>
+    <div class="picker-row"><input id="link-query" placeholder="搜尋頁面標題" autocomplete="off"><button type="submit" class="secondary">搜尋</button></div>
+    <div id="link-results" class="results"></div>
+    <div class="picker-row end"><button type="button" id="link-cancel" class="secondary">取消</button></div>
+  </form>
+</dialog>
+</body>
+</html>

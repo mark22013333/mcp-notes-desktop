@@ -1,8 +1,7 @@
 export const initialState = {
   auth: 'unconfigured',
   origin: null,
-  pending: null,
-  notice: { text: '', kind: '' },
+  activity: { kind: 'idle' },
   workspaces: [],
   pages: new Map(),
   expanded: new Set(),
@@ -32,11 +31,22 @@ export function reduce(state, action) {
     case 'signedIn':
       return { ...state, auth: 'signedIn' };
     case 'signedOut':
-      return { ...initialState, auth: 'signedOut', origin: state.origin, notice: state.notice };
-    case 'pending':
-      return { ...state, pending: action.label };
-    case 'notice':
-      return { ...state, notice: { text: action.text, kind: action.kind ?? '' } };
+      return { ...initialState, auth: 'signedOut', origin: state.origin, activity: state.activity };
+    case 'start':
+      return state.activity.kind === 'pending' ? state : { ...state, activity: { kind: 'pending', label: action.label, message: null } };
+    case 'message':
+      return state.activity.kind === 'pending'
+        ? { ...state, activity: { ...state.activity, message: { text: action.text, tone: action.tone ?? '' } } }
+        : { ...state, activity: { kind: 'info', text: action.text, tone: action.tone ?? '' } };
+    case 'failed':
+      return { ...state, activity: { kind: 'failed', label: state.activity.label ?? '', text: action.text } };
+    case 'finish': {
+      if (state.activity.kind !== 'pending') return state;
+      const m = state.activity.message;
+      return { ...state, activity: m ? { kind: 'info', text: m.text, tone: m.tone } : { kind: 'idle' } };
+    }
+    case 'loadFailed':
+      return withView(state, { kind: 'failed', label: action.label, text: action.text });
     case 'workspaces':
       return { ...state, workspaces: action.workspaces };
     case 'pageCached': {
@@ -77,7 +87,9 @@ export function reduce(state, action) {
   }
 }
 
-export const hasUnsavedChanges = state => state.view.kind === 'page' && state.view.edit !== 'clean';
+export const isBusy = state => state.activity.kind === 'pending';
+
+export const hasUnsavedChanges =state => state.view.kind === 'page' && state.view.edit !== 'clean';
 
 export function pageIdFromHref(href, origin) {
   if (!origin || typeof href !== 'string') return null;

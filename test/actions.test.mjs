@@ -50,10 +50,30 @@ test('儲存失敗回到 dirty、顯示錯誤、不自動重試', async () => {
   actions.edited();
   await actions.save({ doc: doc('# 範例\n\n改過'), title: '範例頁' });
   assert.equal(store.get().view.edit, 'dirty');
-  assert.equal(store.get().notice.kind, 'error');
-  assert.match(store.get().notice.text, /version mismatch/);
+  assert.equal(store.get().activity.kind, 'failed');
+  assert.equal(store.get().activity.label, '儲存');
+  assert.match(store.get().activity.text, /version mismatch/);
   assert.equal(calls.filter(c => c[0] === 'editNote').length, 1);
   assert.equal('title' in calls[1][1], false);
+});
+
+test('開頁失敗換成錯誤檢視，不留上一頁的已同步狀態；下一次成功清掉錯誤', async () => {
+  const { store, actions } = harness({ readNote: [{ data: page() }, new Error('Not found, or you have no access to it.'), { data: page({ id: 'p-3', version: 0, markdown: '', title: '(untitled)' }) }] });
+  await actions.openPage('p-1');
+  await actions.openPage('p-locked');
+  assert.deepEqual(store.get().view, { kind: 'failed', label: '讀取頁面', text: 'Not found, or you have no access to it.' });
+  assert.equal(store.get().activity.kind, 'idle');
+  await actions.openPage('p-3');
+  assert.deepEqual([store.get().view.kind, store.get().view.edit, store.get().view.capability.kind], ['page', 'clean', 'replace']);
+  assert.equal(store.get().activity.kind, 'idle');
+});
+
+test('展開失敗顯示帶動作名稱的錯誤，下一個動作開始時清除', async () => {
+  const { store, actions } = harness({ readNote: [new Error('Not found'), { data: page() }] });
+  await actions.toggle('p-x');
+  assert.deepEqual(store.get().activity, { kind: 'failed', label: '展開子頁', text: 'Not found' });
+  await actions.openPage('p-1');
+  assert.equal(store.get().activity.kind, 'idle');
 });
 
 test('未編輯（clean）時不送出 replace', async () => {
@@ -88,6 +108,8 @@ test('有未存變更時離開頁面要確認，取消就留在原頁', async ()
   await actions.openPage('p-1');
   actions.edited();
   await actions.openPage('p-2');
+  await actions.search('範例');
+  await actions.openDatabase('t-1');
   assert.equal(store.get().view.page.id, 'p-1');
   assert.equal(calls.length, 1);
 });

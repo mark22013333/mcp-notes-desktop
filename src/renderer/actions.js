@@ -1,4 +1,4 @@
-import { reduce, initialState, capability, parseTable, toValue, idFromInput, hasUnsavedChanges } from './model.js';
+import { reduce, initialState, capability, parseTable, toValue, idFromInput, hasUnsavedChanges, isBusy } from './model.js';
 import { load } from './markdown.js';
 
 const message = e => String(e?.message || e).replace(/^Error invoking remote method '[^']+': Error: /, '');
@@ -15,12 +15,16 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
   const { dispatch, get } = store;
 
   async function task(label, fn) {
-    if (get().pending) return undefined;
-    dispatch({ type: 'pending', label });
-    try { return await fn(); }
-    catch (e) { dispatch({ type: 'notice', text: message(e), kind: 'error' }); return undefined; }
-    finally { dispatch({ type: 'pending', label: null }); }
+    if (isBusy(get())) return undefined;
+    dispatch({ type: 'start', label });
+    try { const result = await fn(); dispatch({ type: 'finish' }); return result; }
+    catch (e) { dispatch({ type: 'failed', text: message(e) }); return undefined; }
   }
+
+  // 開啟失敗時主區換成錯誤檢視，不留著上一頁的「已同步」狀態。
+  const opening = (label, fn) => task(label, async () => {
+    try { await fn(); } catch (e) { dispatch({ type: 'loadFailed', label, text: message(e) }); }
+  });
 
   const call = (name, args) => notes.call(name, args);
   const leaveOk = () => !hasUnsavedChanges(get()) || confirm('這一頁有尚未儲存的變更，確定離開？');
@@ -44,15 +48,15 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
       dispatch({ type: 'status', ...s });
       return s;
     },
-    login: () => task('登入中', async () => {
+    login: () => task('登入', async () => {
       const r = await notes.login();
       dispatch({ type: 'signedIn' });
-      dispatch({ type: 'notice', text: '已連線，共 ' + r.tools.length + ' 項工具。', kind: 'ok' });
+      dispatch({ type: 'message', text: '已連線，共 ' + r.tools.length + ' 項工具。', tone: 'ok' });
     }),
-    logout: () => task('登出中', async () => {
+    logout: () => task('登出', async () => {
       if (!leaveOk()) return;
       const r = await notes.logout();
-      dispatch({ type: 'notice', text: r.warning || '已登出。', kind: r.warning ? 'error' : 'ok' });
+      dispatch({ type: 'message', text: r.warning || '已登出。', tone: r.warning ? 'error' : 'ok' });
       dispatch({ type: 'signedOut' });
     }),
     loadWorkspaces: () => task('載入工作區', async () => {
@@ -60,20 +64,23 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
       if (!Array.isArray(r.data?.workspaces)) throw new Error('無法辨識工作區清單格式');
       dispatch({ type: 'workspaces', workspaces: r.data.workspaces });
     }),
-    toggle: id => task('載入子頁', async () => {
+    toggle: id => task('展開子頁', async () => {
       const opening = !get().expanded.has(id);
       if (opening && !get().pages.has(id)) await readPage(id);
       dispatch({ type: 'toggle', id });
     }),
     openPage: id => {
       if (!leaveOk()) return Promise.resolve();
-      return task('讀取頁面', async () => show(await readPage(id)));
+      return opening('讀取頁面', async () => show(await readPage(id)));
     },
-    search: query => task('搜尋中', async () => {
-      if (!query.trim()) throw new Error('請輸入搜尋文字');
-      const r = await call('findNotes', { query });
-      dispatch({ type: 'search', query, results: Array.isArray(r.data?.pages) ? r.data.pages : [] });
-    }),
+    search: query => {
+      if (!leaveOk()) return Promise.resolve();
+      return task('搜尋', async () => {
+        if (!query.trim()) throw new Error('請輸入搜尋文字');
+        const r = await call('findNotes', { query });
+        dispatch({ type: 'search', query, results: Array.isArray(r.data?.pages) ? r.data.pages : [] });
+      });
+    },
     findPages: async query => {
       const r = await call('findNotes', { query });
       return Array.isArray(r.data?.pages) ? r.data.pages : [];
@@ -82,7 +89,7 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
     save: ({ doc, title }) => {
       const view = get().view;
       if (view.kind !== 'page' || view.capability.kind !== 'replace' || view.edit !== 'dirty') return Promise.resolve();
-      return task('儲存中', async () => {
+      return task('儲存', async () => {
         const content = codec.toMarkdownChecked(doc);
         dispatch({ type: 'saving' });
         const args = { noteId: view.page.id, mode: 'replace', version: view.page.version, content };
@@ -90,24 +97,24 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
         try { await call('editNote', args); }
         catch (e) { dispatch({ type: 'saveFailed' }); throw e; }
         show(await readPage(view.page.id));
-        dispatch({ type: 'notice', text: '已儲存。', kind: 'ok' });
+        dispatch({ type: 'message', text: '已儲存。', tone: 'ok' });
       });
     },
     append: doc => {
       const view = get().view;
       if (view.kind !== 'page') return Promise.resolve(false);
-      return task('附加中', async () => {
+      return task('附加', async () => {
         const content = codec.toMarkdownChecked(doc);
         if (!content.trim()) throw new Error('請先輸入要附加的內容');
         await call('editNote', { noteId: view.page.id, mode: 'append', content });
         show(await readPage(view.page.id));
-        dispatch({ type: 'notice', text: '已附加到頁面末端。', kind: 'ok' });
+        dispatch({ type: 'message', text: '已附加到頁面末端。', tone: 'ok' });
         return true;
       }).then(Boolean);
     },
     openDatabase: input => {
       if (!leaveOk()) return Promise.resolve();
-      return task('讀取資料庫', async () => {
+      return opening('讀取資料庫', async () => {
         const id = idFromInput(input);
         if (!id) throw new Error('請輸入資料庫 ID 或網址');
         const r = await call('tableRead', { tableId: id, limit: 100 });
@@ -155,6 +162,6 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
     const r = await call('tableRead', { tableId: id, limit: 100 });
     const table = parseTable(r.data);
     dispatch({ type: 'openDatabase', id, title: r.data?.title || id, table, raw: table ? null : (r.text || '') });
-    dispatch({ type: 'notice', text: '已寫入。', kind: 'ok' });
+    dispatch({ type: 'message', text: '已寫入。', tone: 'ok' });
   }
 }
