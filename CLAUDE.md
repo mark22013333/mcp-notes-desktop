@@ -26,10 +26,10 @@ Electron 三層，安全邊界是設計重點：
 - **`src/text-format.cjs`**：伺服器的工具都沒有 outputSchema，`spaces`／`findNotes`／`readNote` 回的是純文字。`main.cjs` 在 `extract` 得到 `data:null` 時，依操作名稱用這裡的解析器轉成結構化資料：工作區清單是縮排的 `- 標題 (id: …)`，括號內 id 後可能有 `locked: no access`（解析成 `locked` 欄位，這種頁 readNote 會回 Not found，側欄顯示為不可點）；搜尋結果每筆是 `- 標題` 加上縮排的 `key: value`；頁面是 `# 標題`、header 行、`child pages:` 清單，本文在 `<content>…</content>` 裡，版本號來自 `version:`。解析失敗就回 `null`，UI 顯示「無法辨識」錯誤（資料庫則顯示原始回應）。頁面之間的連結是指向 `…/p/<id>` 的一般 Markdown 連結。
 - **`src/preload.cjs`**：`contextBridge` 只暴露 `window.notes` 的六個方法；renderer 永遠拿不到 token。`notes:status` 另回 profile `server` 的 origin，renderer 用它辨識與產生頁面連結。
 - **renderer**（Vite 打包，`src/index.html` 是入口，CSP 維持 `script-src 'self'`、`style-src 'self'`、`connect-src 'none'`）：
-  - `src/renderer/markdown.js`：Markdown 與 TipTap 文件互轉的唯一路徑。用 `MarkdownManager`（不需 editor，可在 Node 測）加 `getSchema`。`<secret …>…</secret>` 是不可編輯的 inline atom，序列化逐字輸出；原始 HTML 一律當字面文字（覆寫 `parseHTMLToken`，不走 DOMParser）。`load()` 做無損檢查：解析再序列化，經 `normalize`（只容許行尾空白、首尾換行與表格欄寬／分隔線長度）後須與原文相同。`toMarkdownChecked()` 在寫回前再確認輸出讀回來是同一份文件。顯示層把遠端圖片換成佔位文字（CSP 不載遠端圖），連結只允許 http/https/mailto，同 origin 的 `/p/<id>` 標成頁面連結。
-  - `src/renderer/model.js`：純資料與 reducer。狀態為 `auth`（unconfigured／signedOut／signedIn）、`activity`（idle／pending(動作名)／failed(動作名, 訊息)／info，每個動作開始時清掉上一次的錯誤）、`view`（empty／page／database／search／failed；開頁或開資料庫失敗時進 failed，不保留上一頁）、頁面 `edit`（clean／dirty／saving／stale：已寫入但重新讀取失敗，手上的 version 已過期，要按「重新載入」才能再編輯）、`draft`（附加區有未送出的內容，也算未存變更）與 `capability`（replace／appendOnly(原因)）。`capability()` 在 version 非整數、meta 有「Markdown 表達不了」的 key、或無損檢查失敗時給 appendOnly。另有資料庫回應解析 `parseTable`、欄位值轉換 `toValue`，以及從格式未知的 createNote 回應或前後子頁清單找出新頁 id 的 `createdPageId`（認不出回 null）。
-  - `src/renderer/actions.js`：所有遠端呼叫與狀態轉移（讀頁、儲存、附加、新增頁面／子頁面、資料庫查詢／新增列／編輯儲存格），以注入的 `notes` 呼叫，測試用 mock。寫入成功但之後的重新讀取失敗時，一律回報「已寫入」並另外提示重新載入，不可讓使用者以為失敗而重送（append 與 addRecord 沒有版本保護，重送會重複）。replace 另有防線：原頁有內容、寫回內容是空白時拒絕送出。
-  - `src/renderer/editor.js`：TipTap 頁面編輯器（`injectCSS:false`，樣式由 renderer.js import）、`/` 指令選單（`@tiptap/suggestion`，`startOfLine`）、頁面連結點擊導覽。換頁一律走 `loadDocument`（transaction 設 `addToHistory:false`）。直接用 `setContent` 會讓換頁進 undo 歷史，⌘Z 會把頁面退成空白，而且可以被存回。
+  - `src/renderer/markdown.js`：Markdown 與 TipTap 文件互轉的唯一路徑。用 `MarkdownManager`（不需 editor，可在 Node 測）加 `getSchema`。`<secret …>…</secret>` 是不可編輯的 inline atom，序列化逐字輸出；HTML 重新解析（複製貼上、拖放）時 `span[data-secret]` 一律還原成 secret 節點、raw 原樣保留，不退化成文字；原始 HTML 一律當字面文字（覆寫 `parseHTMLToken`，不走 DOMParser）。`load()` 做無損檢查：解析再序列化，經 `normalize`（只容許行尾空白、首尾換行與表格欄寬／分隔線長度）後須與原文相同。`toMarkdownChecked()` 在寫回前先確認每個 secret 的 raw 正好是 tokenizer 會讀成一個 secret 的整段文字（與載入同一個正規式 `SECRET`），再確認輸出讀回來是同一份文件。顯示層把遠端圖片換成佔位文字（CSP 不載遠端圖），連結只允許 http/https/mailto，同 origin 的 `/p/<id>` 標成頁面連結。
+  - `src/renderer/model.js`：純資料與 reducer。狀態為 `auth`（unconfigured／signedOut／signedIn）、`activity`（idle／pending(動作名, replacesPage)／failed(動作名, 訊息)／info，每個動作開始時清掉上一次的錯誤；`replacesPage` 表示動作完成時會換掉頁面內容）、`view`（empty／page／database／search／failed；開頁或開資料庫失敗時進 failed，不保留上一頁）、頁面 `edit`（clean／dirty／saving／stale：已寫入但重新讀取失敗，手上的 version 已過期，要按「重新載入」才能再編輯／outdated：伺服器上的此頁已變更但畫面上有未存修改，不能存、算未存變更，同樣要重新載入）、`draft`（附加區有未送出的內容，也算未存變更）與 `capability`（replace／appendOnly(原因)）。`capability()` 在 version 非整數、meta 有「Markdown 表達不了」的 key、或無損檢查失敗時給 appendOnly。另有資料庫回應解析 `parseTable`、欄位值轉換 `toValue`，以及從格式未知的 createNote 回應或前後子頁清單找出新頁 id 的 `createdPageId`（認不出回 null）。
+  - `src/renderer/actions.js`：所有遠端呼叫與狀態轉移（讀頁、儲存、附加、新增頁面／子頁面、資料庫查詢／新增列／編輯儲存格），以注入的 `notes` 呼叫，測試用 mock。寫入成功但之後的重新讀取失敗時，一律回報「已寫入」並另外提示重新載入，不可讓使用者以為失敗而重送（append 與 addRecord 沒有版本保護，重送會重複）。replace 另有防線：原頁有內容、寫回內容是空白時拒絕送出（`isBlank`：零寬字元與 NBSP 也算空白，append 共用）。在目前頁新增子頁後，重讀到的父頁若版本或內文變了，沒有未存變更就重新載入，有就轉 outdated。
+  - `src/renderer/editor.js`：TipTap 頁面編輯器（`injectCSS:false`，樣式由 renderer.js import）、`/` 指令選單（`@tiptap/suggestion`，`startOfLine`）、頁面連結點擊導覽。換頁一律走 `loadDocument`：用 `EditorState.create` 換掉整個狀態，history 外掛重新 init。只把載入標成不進歷史不夠：上一頁的步驟還在，全選刪除／全選貼上這種整份文件的步驟對映後會留下來，⌘Z 就把上一頁換進目前頁並可存回。附加區同樣走 `loadDocument`；`src/renderer.js` 不得出現 `setContent`／`clearContent`（測試會擋）。
   - `src/renderer.js`：入口，把 store 狀態畫到 DOM（遠端字串只經 `textContent` 或編輯器 schema），接上事件。
 
 ### 新增或修改一個 App 操作要同步的地方
@@ -50,8 +50,11 @@ Electron 三層，安全邊界是設計重點：
 - `mapAction` 拒絕 `__proto__`／`constructor`／`prototype` 與目的鍵衝突，輸出用 `Object.create(null)`。
 - BrowserWindow 維持 `contextIsolation`、`sandbox`、禁止 `nodeIntegration`、封鎖新視窗與導覽。
 - 這是公開 repo：測試與範例只用 `*.example.invalid` 網域與虛構工具名（`demo_*`）。真實 profile 檔（`*.local.json`、`profile.json`）與 `*.enc` 已被 `.gitignore` 排除，不可提交。
+- 編輯器的 undo／redo 只能回到「這次載入的內容」與「這次載入後在這一頁做的編輯」：換頁、存檔重讀、附加後清空一律經 `loadDocument` 重建 EditorState，不用會留下歷史步驟的 `setContent`／`clearContent`。
+- `replacesPage` 的動作進行中，頁面編輯器、標題與附加區都是唯讀，打的字不能在載入完成時無聲消失。
+- secret 的原始標籤不得在任何路徑上被改寫：HTML 重新解析保留成 secret 節點，raw 不是單一完整標籤時由 `toMarkdownChecked` 停止寫入。
 - 支援的 MCP 協定版本清單在 `MCP.init()`（`2025-03-26`、`2025-06-18`、`2025-11-25`）。
 
 ## 現況限制（README）
 
-已對一個真實服務做過唯讀實機驗證（讀樹、讀頁、搜尋、頁面連結導覽、`/` 選單）；寫入只用 mock 測過。還沒完成 macOS 打包驗證。`main.cjs` 與 `src/renderer.js` 的 DOM 綁定沒有自動化測試；renderer 的 markdown／model／actions 有，`editor.js` 以 happy-dom 測 undo、草稿回報與貼上解析。
+已對一個真實服務做過唯讀實機驗證（讀樹、讀頁、搜尋、頁面連結導覽、`/` 選單）；寫入只用 mock 測過。還沒完成 macOS 打包驗證。`main.cjs` 與 `src/renderer.js` 的 DOM 綁定沒有自動化測試；renderer 的 markdown／model／actions 有，`editor.js` 以 happy-dom 經 keymap 送真實按鍵測跨頁 undo／redo、草稿回報與貼上解析；端到端的鍵盤情境用 Electron mock harness 驗證過（不在 repo）。
