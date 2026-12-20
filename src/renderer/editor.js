@@ -1,4 +1,5 @@
-import { Editor, Extension } from '@tiptap/core';
+import { Editor, Extension, createDocument } from '@tiptap/core';
+import { EditorState } from '@tiptap/pm/state';
 import Suggestion from '@tiptap/suggestion';
 import { pageExtensions } from './markdown.js';
 
@@ -99,8 +100,12 @@ export function createPageEditor({ element, menu, origin, onUpdate, onPageLink, 
   return editor;
 }
 
-// 換頁不是使用者的編輯：進了 undo 歷史的話，按一次 ⌘Z 就會退回上一頁或空白並可被存回。
-export const loadDocument = (editor, doc) => editor.chain().setMeta('addToHistory', false).setContent(doc ?? '', { emitUpdate: false }).run();
+// 換頁時換掉整個 EditorState，所有外掛（含 history）重新 init：undo／redo 只看得到這次載入之後的編輯，
+// 碰不到上一頁或更早一次載入的內容。只關掉這次載入的歷史不夠，上一頁的步驟還在，整頁取代的步驟對映後會留下來。
+export function loadDocument(editor, doc) {
+  const { schema, plugins } = editor.state;
+  editor.view.updateState(EditorState.create({ schema, plugins, doc: createDocument(doc ?? '', schema) }));
+}
 
 export function createAppendEditor({ element, origin, onDraft = () => {} }) {
   return new Editor({ element, injectCSS: false, extensions: pageExtensions({ origin }), onUpdate: ({ editor }) => onDraft(!editor.isEmpty) });

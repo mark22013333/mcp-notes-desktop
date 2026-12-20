@@ -78,7 +78,7 @@ function renderPage(view, state) {
     $('page-icon').textContent = view.page.icon || '';
     $('page-title').value = view.page.title;
     loadDocument(editor, view.page.doc);
-    appendEditor.commands.clearContent(true);
+    loadDocument(appendEditor, null);
   }
   const editable = view.capability.kind === 'replace' && (view.edit === 'clean' || view.edit === 'dirty');
   editor.setEditable(editable, false);
@@ -241,7 +241,7 @@ $('row-form').addEventListener('submit', e => {
 });
 $('page-title').addEventListener('input', () => actions.edited());
 $('save').addEventListener('click', save);
-$('append').addEventListener('click', async () => { if (await actions.append(appendEditor.getJSON())) appendEditor.commands.clearContent(); });
+$('append').addEventListener('click', async () => { if (await actions.append(appendEditor.getJSON())) { loadDocument(appendEditor, null); actions.appendDraft(false); } });
 window.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (!$('save').hidden && !$('save').disabled) save(); }
 });
