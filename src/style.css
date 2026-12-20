@@ -53,8 +53,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .node:hover, .twisty:hover { background: var(--hover); filter: none; }
 .node.selected { background: var(--hover); font-weight: 600; }
 .row.locked { color: var(--muted); cursor: not-allowed; }
-.row.locked .twisty, .row.locked .node { display: inline-block; text-align: center; }
-.row.locked .node { text-align: left; }
+.row.locked .twisty { display: inline-block; text-align: center; }
+.row.locked .node { white-space: nowrap; }
 .db-form { display: flex; gap: 6px; padding: 0 8px 8px; }
 .db-form input { flex: 1; }
 
