@@ -35,10 +35,34 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
     };
   }
 
-  // 開啟失敗時主區換成錯誤檢視，不留著上一頁的「已同步」狀態。
-  const opening = (label, fn) => task(label, async () => {
-    try { await fn(commitGuard()); } catch (e) { dispatch({ type: 'loadFailed', label, text: message(e) }); }
+  // 開啟失敗時主區換成錯誤檢視，不留著上一頁的「已同步」狀態；歷史仍移到使用者選的目標，按後退能回去。
+  // fn 拿到的 commit() 通過守門才移動歷史，拒絕離開時頁面與歷史都不變。
+  const opening = (label, entry, via, fn) => task(label, async () => {
+    const guard = commitGuard();
+    const arrive = () => dispatch({ type: 'visit', entry, via });
+    try { await fn(() => guard() && (arrive(), true)); } catch (e) { arrive(); dispatch({ type: 'loadFailed', label, text: message(e) }); }
   }, { replacesPage: true });
+
+  function go(entry, via) {
+    if (!leaveOk()) return Promise.resolve();
+    if (entry.kind === 'page') {
+      return opening('讀取頁面', entry, via, async commit => {
+        const read = await readPage(entry.id);
+        if (commit()) show(read);
+      });
+    }
+    return opening('讀取資料庫', entry, via, async commit => {
+      const r = await call('tableRead', { tableId: entry.id, limit: 100 });
+      const table = parseTable(r.data);
+      if (!commit()) return;
+      dispatch({ type: 'openDatabase', id: entry.id, title: r.data?.title || entry.id, table, raw: table ? null : (r.text || JSON.stringify(r.data, null, 2) || '') });
+    });
+  }
+
+  const step = (stack, via) => {
+    const target = get().nav[stack].at(-1);
+    return target ? go(target, via) : Promise.resolve();
+  };
 
   async function readPage(id) {
     const r = await call('readNote', { id });
@@ -83,20 +107,18 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
       if (opening && !get().pages.has(id)) await readPage(id);
       dispatch({ type: 'toggle', id });
     }),
-    openPage: id => {
-      if (!leaveOk()) return Promise.resolve();
-      return opening('讀取頁面', async guard => {
-        const read = await readPage(id);
-        if (guard()) show(read);
-      });
-    },
+    openPage: id => go({ kind: 'page', id }, 'push'),
+    back: () => step('back', 'back'),
+    forward: () => step('forward', 'forward'),
     search: query => {
       if (!leaveOk()) return Promise.resolve();
       return task('搜尋', async () => {
         if (!query.trim()) throw new Error('請輸入搜尋文字');
         const guard = commitGuard();
         const r = await call('findNotes', { query });
-        if (guard()) dispatch({ type: 'search', query, results: Array.isArray(r.data?.pages) ? r.data.pages : [] });
+        if (!guard()) return;
+        dispatch({ type: 'visit', entry: null, via: 'push' });
+        dispatch({ type: 'search', query, results: Array.isArray(r.data?.pages) ? r.data.pages : [] });
       }, { replacesPage: true });
     },
     findPages: async query => {
@@ -170,20 +192,15 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
       }
       // 讀取新頁期間才冒出的未存變更（例如對話框被取消後在原頁打字）不能被新頁蓋掉。
       if (hasUnsavedChanges(get())) return keepCurrent();
+      dispatch({ type: 'visit', entry: { kind: 'page', id }, via: 'push' });
       show(created);
       dispatch({ type: 'message', text: '已建立並開啟「' + name + '」。', tone: 'ok' });
       return true;
     }, { replacesPage: true }).then(Boolean),
     openDatabase: input => {
-      if (!leaveOk()) return Promise.resolve();
-      return opening('讀取資料庫', async guard => {
-        const id = idFromInput(input);
-        if (!id) throw new Error('請輸入資料庫 ID 或網址');
-        const r = await call('tableRead', { tableId: id, limit: 100 });
-        const table = parseTable(r.data);
-        if (!guard()) return;
-        dispatch({ type: 'openDatabase', id, title: r.data?.title || id, table, raw: table ? null : (r.text || JSON.stringify(r.data, null, 2) || '') });
-      });
+      const id = idFromInput(input);
+      if (!id) return task('讀取資料庫', async () => { throw new Error('請輸入資料庫 ID 或網址'); });
+      return go({ kind: 'database', id }, 'push');
     },
     addRow: ({ title, inputs }) => {
       const view = get().view;

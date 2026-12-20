@@ -5,7 +5,7 @@ import './style.css';
 import { createStore, createActions } from './renderer/actions.js';
 import { createCodec, pageExtensions } from './renderer/markdown.js';
 import { createPageEditor, createAppendEditor, loadDocument } from './renderer/editor.js';
-import { pageHref, hasUnsavedChanges, isBusy, replacesPage } from './renderer/model.js';
+import { pageHref, hasUnsavedChanges, isBusy, replacesPage, canGoBack, canGoForward } from './renderer/model.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -159,6 +159,8 @@ function render(state) {
   $('login').hidden = state.auth === 'signedIn';
   $('logout').hidden = state.auth !== 'signedIn';
   $('login').disabled = state.auth === 'unconfigured' || isBusy(state);
+  $('nav-back').disabled = !canGoBack(state) || isBusy(state);
+  $('nav-forward').disabled = !canGoForward(state) || isBusy(state);
   const a = state.activity;
   $('busy').textContent = a.kind === 'pending' ? a.label + '…' : '';
   $('notice').textContent = a.kind === 'failed' ? a.label + '失敗：' + a.text : a.kind === 'info' ? a.text : '';
@@ -249,8 +251,19 @@ $('page-title').addEventListener('input', () => actions.edited());
 $('save').addEventListener('click', save);
 $('append').addEventListener('click', async () => { if (await actions.append(appendEditor.getJSON())) { loadDocument(appendEditor, null); actions.appendDraft(false); } });
 window.addEventListener('keydown', e => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (!$('save').hidden && !$('save').disabled) save(); }
+  if (!(e.metaKey || e.ctrlKey)) return;
+  if (e.key.toLowerCase() === 's') { e.preventDefault(); if (!$('save').hidden && !$('save').disabled) save(); }
+  else if (e.shiftKey || e.altKey) return;
+  else if (e.code === 'BracketLeft' || e.key === '[') { e.preventDefault(); actions.back(); }
+  else if (e.code === 'BracketRight' || e.key === ']') { e.preventDefault(); actions.forward(); }
 });
+// 滑鼠側鍵：button 3 是上一頁、4 是下一頁。
+window.addEventListener('mouseup', e => {
+  if (e.button === 3) { e.preventDefault(); actions.back(); }
+  else if (e.button === 4) { e.preventDefault(); actions.forward(); }
+});
+$('nav-back').addEventListener('click', () => actions.back());
+$('nav-forward').addEventListener('click', () => actions.forward());
 window.addEventListener('beforeunload', e => { if (hasUnsavedChanges(store.get())) e.preventDefault(); });
 $('reload-page').addEventListener('click', () => actions.reloadPage());
 $('new-child').addEventListener('click', () => { const v = store.get().view; if (v.kind === 'page') openCreate({ parentId: v.page.id }, '新增子頁面到「' + (v.page.title || v.page.id) + '」'); });

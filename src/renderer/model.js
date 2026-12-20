@@ -6,7 +6,8 @@ export const initialState = {
   pages: new Map(),
   expanded: new Set(),
   recentDatabases: [],
-  view: { kind: 'empty' }
+  view: { kind: 'empty' },
+  nav: { back: [], current: null, forward: [] }
 };
 
 export const replace = { kind: 'replace' };
@@ -22,6 +23,16 @@ export function capability(page, lossless) {
 }
 
 const withView = (state, view) => ({ ...state, view });
+
+// 導覽歷史的項目是 {kind:'page'|'database', id}；current 為 null 表示主區顯示的不是歷史項目（例如搜尋結果）。
+const sameEntry = (a, b) => !!a && !!b && a.kind === b.kind && a.id === b.id;
+const HISTORY_LIMIT = 100;
+
+function visit({ back, current, forward }, entry, via) {
+  if (via === 'back' && sameEntry(back.at(-1), entry)) return { back: back.slice(0, -1), current: entry, forward: current ? [...forward, current] : forward };
+  if (via === 'forward' && sameEntry(forward.at(-1), entry)) return { back: current ? [...back, current] : back, current: entry, forward: forward.slice(0, -1) };
+  return { back: current ? [...back, current].slice(-HISTORY_LIMIT) : back, current: entry, forward: [] };
+}
 const pageView = state => (state.view.kind === 'page' ? state.view : null);
 
 export function reduce(state, action) {
@@ -94,6 +105,8 @@ export function reduce(state, action) {
       const recentDatabases = [{ id: action.id, title: action.title }, ...state.recentDatabases.filter(d => d.id !== action.id)].slice(0, 10);
       return { ...withView(state, { kind: 'database', id: action.id, table: action.table, raw: action.raw }), recentDatabases };
     }
+    case 'visit':
+      return sameEntry(state.nav.current, action.entry) ? state : { ...state, nav: visit(state.nav, action.entry, action.via) };
     case 'search':
       return withView(state, { kind: 'search', query: action.query, results: action.results });
     case 'empty':
@@ -102,6 +115,9 @@ export function reduce(state, action) {
       throw new Error('未知的動作：' + action.type);
   }
 }
+
+export const canGoBack = state => state.nav.back.length > 0;
+export const canGoForward = state => state.nav.forward.length > 0;
 
 export const isBusy = state => state.activity.kind === 'pending';
 
