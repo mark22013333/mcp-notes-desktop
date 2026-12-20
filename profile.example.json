@@ -9,6 +9,7 @@
     "editNote": { "tool": "demo_edit", "keys": { "noteId": "document" } },
     "tableRead": { "tool": "demo_table", "keys": { "tableId": "table" } },
     "addRecord": { "tool": "demo_add_record", "keys": { "tableId": "table" } },
-    "editRecord": { "tool": "demo_edit_record", "keys": { "recordId": "record" } }
+    "editRecord": { "tool": "demo_edit_record", "keys": { "recordId": "record" } },
+    "downloadAttachment": { "tool": "demo_download", "keys": { "file": "file_url" } }
   }
 }
