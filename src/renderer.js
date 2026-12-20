@@ -200,14 +200,16 @@ function pickPageLink(target, pos) {
   $('link-query').focus();
 }
 
+const loadImage = src => window.notes.image(src);
+
 function setupEditors(origin) {
   editor = createPageEditor({
-    element: $('editor'), menu: $('slash-menu'), origin,
+    element: $('editor'), menu: $('slash-menu'), origin, loadImage,
     onUpdate: () => actions.edited(),
     onPageLink: (target, pos) => { if (origin) pickPageLink(target, pos); },
     onNavigate: id => actions.openPage(id)
   });
-  appendEditor = createAppendEditor({ element: $('append-editor'), origin, onDraft: has => actions.appendDraft(has) });
+  appendEditor = createAppendEditor({ element: $('append-editor'), origin, loadImage, onDraft: has => actions.appendDraft(has) });
 }
 
 function openCreate(target, label) {

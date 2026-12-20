@@ -94,11 +94,11 @@ const readOnlyGuard = Extension.create({
   }
 });
 
-export function createPageEditor({ element, menu, origin, onUpdate, onPageLink, onNavigate }) {
+export function createPageEditor({ element, menu, origin, loadImage = null, onUpdate, onPageLink, onNavigate }) {
   const editor = new Editor({
     element,
     injectCSS: false,
-    extensions: [...pageExtensions({ origin }), slashMenu(menu, onPageLink), readOnlyGuard],
+    extensions: [...pageExtensions({ origin, loadImage }), slashMenu(menu, onPageLink), readOnlyGuard],
     // 唯讀時（讀取中、stale、outdated）仍要能聚焦，使用者才有辦法先複製未存的內容。
     editorProps: { attributes: { tabindex: '0' } },
     onUpdate: ({ editor }) => { if (editor.isEditable) onUpdate(); }
@@ -125,6 +125,6 @@ export function loadDocument(editor, doc) {
   editor.view.updateState(EditorState.create({ schema, plugins, doc: createDocument(doc ?? '', schema) }));
 }
 
-export function createAppendEditor({ element, origin, onDraft = () => {} }) {
-  return new Editor({ element, injectCSS: false, extensions: [...pageExtensions({ origin }), readOnlyGuard], onUpdate: ({ editor }) => onDraft(!editor.isEmpty) });
+export function createAppendEditor({ element, origin, loadImage = null, onDraft = () => {} }) {
+  return new Editor({ element, injectCSS: false, extensions: [...pageExtensions({ origin, loadImage }), readOnlyGuard], onUpdate: ({ editor }) => onDraft(!editor.isEmpty) });
 }

@@ -87,6 +87,9 @@ main { overflow: auto; padding: 24px 48px 80px; }
 .ProseMirror th, .ProseMirror td { border: 1px solid var(--line); padding: 4px 8px; min-width: 60px; vertical-align: top; }
 .ProseMirror th { background: #f5f3ee; text-align: left; }
 .ProseMirror .secret { background: #2d3140; color: #fff; border-radius: 4px; padding: 0 6px; font-size: .85em; letter-spacing: 1px; user-select: none; }
+.ProseMirror .image-block { margin: .5em 0; }
+.ProseMirror .image-block img { display: block; max-width: 100%; height: auto; border-radius: 6px; }
+.ProseMirror .image-block.ProseMirror-selectednode img { outline: 2px solid #9cc5bb; }
 .ProseMirror .image-placeholder { display: inline-block; color: var(--muted); border: 1px dashed var(--line); border-radius: 4px; padding: 2px 8px; font-size: .9em; }
 
 .slash-menu { position: fixed; z-index: 10; display: grid; min-width: 200px; max-height: 320px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px #0002; padding: 4px; }

@@ -80,8 +80,48 @@ const ImagePlaceholder = Image.extend({
   }
 });
 
-export function pageExtensions({ origin = null } = {}) {
+const isImageData = src => typeof src === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(src);
+
+// 顯示層：圖片節點的 src 永遠是原始網址，data URL 只放在畫面上的 <img>，不進文件模型。
+// 取圖交給主程序（loadImage 回 {src} 或 {error}）；失敗時保留佔位並寫出原因。
+const displayImage = loadImage => ImagePlaceholder.extend({
+  addNodeView() {
+    return ({ node }) => {
+      const { src, alt, title } = node.attrs;
+      const label = alt || src || '';
+      const dom = document.createElement('div');
+      dom.className = 'image-block';
+      const placeholder = text => {
+        const span = document.createElement('span');
+        span.className = 'image-placeholder';
+        span.textContent = text;
+        dom.replaceChildren(span);
+      };
+      placeholder('圖片載入中：' + label);
+      let alive = true;
+      Promise.resolve().then(() => loadImage(src)).then(r => {
+        if (!alive) return;
+        if (!isImageData(r?.src)) { placeholder('圖片：' + label + '（' + (r?.error || '無法載入') + '）'); return; }
+        const img = document.createElement('img');
+        img.src = r.src;
+        img.alt = alt ?? '';
+        if (title) img.title = title;
+        img.draggable = false;
+        dom.replaceChildren(img);
+      }, e => { if (alive) placeholder('圖片：' + label + '（' + String(e?.message || e) + '）'); });
+      return {
+        dom,
+        update: next => next.type === node.type && next.attrs.src === src && next.attrs.alt === alt && next.attrs.title === title,
+        ignoreMutation: () => true,
+        destroy: () => { alive = false; }
+      };
+    };
+  }
+});
+
+export function pageExtensions({ origin = null, loadImage = null } = {}) {
   const link = origin ? displayLink(origin) : PageLink;
+  const image = loadImage ? displayImage(loadImage) : ImagePlaceholder;
   return [
     StarterKit.configure({ trailingNode: false, link: false }),
     link.configure({ openOnClick: false, autolink: false, linkOnPaste: false, isAllowedUri: allowedHref }),
@@ -91,7 +131,7 @@ export function pageExtensions({ origin = null } = {}) {
     TableRow,
     TableHeader,
     TableCell,
-    ImagePlaceholder.configure({ inline: false }),
+    image.configure({ inline: false }),
     Secret
   ];
 }
