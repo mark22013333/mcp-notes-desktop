@@ -281,25 +281,28 @@ $('create-cancel').addEventListener('click', () => $('create-dialog').close());
 window.notes.onQuick(quickCreate);
 
 // 側欄寬度存在 localStorage，下次啟動沿用；拖曳把手、方向鍵（Shift 加大步距、Home／End）調整，雙擊恢復預設。
+// width 是使用者選的寬度，shown 是依視窗寬度夾過的實際寬度：視窗縮小時側欄跟著收窄，放大後回到原本選的寬度。
 function setupSidebar() {
   const KEY = 'sidebarWidth';
   const layout = document.querySelector('.layout'), handle = $('side-handle');
-  let width = storedWidth(localStorage.getItem(KEY));
+  let width = storedWidth(localStorage.getItem(KEY)), shown = width;
   const apply = (w, persist) => {
     width = w;
-    layout.style.setProperty('--side-width', w + 'px');
-    handle.setAttribute('aria-valuenow', String(w));
+    shown = clampWidth(w, window.innerWidth);
+    layout.style.setProperty('--side-width', shown + 'px');
+    handle.setAttribute('aria-valuenow', String(shown));
+    handle.setAttribute('aria-valuemax', String(clampWidth(SIDEBAR.max, window.innerWidth)));
     if (persist) localStorage.setItem(KEY, String(w));
   };
   handle.setAttribute('aria-valuemin', String(SIDEBAR.min));
-  handle.setAttribute('aria-valuemax', String(SIDEBAR.max));
   apply(width, false);
+  window.addEventListener('resize', () => apply(width, false));
   handle.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
-    const startX = e.clientX, start = width;
-    const move = ev => apply(clampWidth(start + ev.clientX - startX), false);
+    const startX = e.clientX, start = shown;
+    const move = ev => apply(clampWidth(start + ev.clientX - startX, window.innerWidth), false);
     const end = () => {
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', end);
@@ -315,7 +318,7 @@ function setupSidebar() {
     handle.addEventListener('pointercancel', end);
   });
   handle.addEventListener('keydown', e => {
-    const w = keyWidth(width, e.key, e.shiftKey);
+    const w = keyWidth(shown, e.key, e.shiftKey, window.innerWidth);
     if (w === null) return;
     e.preventDefault();
     apply(w, true);
