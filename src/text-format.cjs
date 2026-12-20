@@ -54,7 +54,17 @@ function parsePage(text) {
   };
 }
 
-const parsers = { spaces: parseWorkspaces, findNotes: parseSearch, readNote: parsePage };
+// 附件資訊每行 `key: value`（name、content_type、size、download_url…），同一個 key 以第一次出現為準。
+function parseAttachment(text) {
+  const info = {};
+  for (const line of text.split('\n')) {
+    const kv = /^([A-Za-z_][\w-]*):\s?(.*)$/.exec(line.trim());
+    if (kv && !Object.hasOwn(info, kv[1])) info[kv[1]] = kv[2].trim();
+  }
+  return Object.keys(info).length ? info : null;
+}
+
+const parsers = { spaces: parseWorkspaces, findNotes: parseSearch, readNote: parsePage, downloadAttachment: parseAttachment };
 
 function parseText(action, text) {
   const parse = parsers[action];
@@ -62,4 +72,4 @@ function parseText(action, text) {
   try { return parse(text); } catch { return null; }
 }
 
-module.exports = { parseText, parseWorkspaces, parseSearch, parsePage };
+module.exports = { parseText, parseWorkspaces, parseSearch, parsePage, parseAttachment };
