@@ -33,7 +33,7 @@ export function reduce(state, action) {
     case 'signedOut':
       return { ...initialState, auth: 'signedOut', origin: state.origin, activity: state.activity };
     case 'start':
-      return state.activity.kind === 'pending' ? state : { ...state, activity: { kind: 'pending', label: action.label, message: null } };
+      return state.activity.kind === 'pending' ? state : { ...state, activity: { kind: 'pending', label: action.label, message: null, replacesPage: action.replacesPage === true } };
     case 'message':
       return state.activity.kind === 'pending'
         ? { ...state, activity: { ...state.activity, message: { text: action.text, tone: action.tone ?? '' } } }
@@ -83,6 +83,11 @@ export function reduce(state, action) {
       const view = pageView(state);
       return view && view.edit === 'saving' ? withView(state, { ...view, edit: 'stale' }) : state;
     }
+    // 伺服器上的此頁已變更，但畫面上有未存的修改：不覆蓋，也不能用舊 version 存回，只能重新載入。
+    case 'pageOutdated': {
+      const view = pageView(state);
+      return view && view.edit === 'dirty' ? withView(state, { ...view, edit: 'outdated' }) : state;
+    }
     case 'expand':
       return state.expanded.has(action.id) ? state : { ...state, expanded: new Set(state.expanded).add(action.id) };
     case 'openDatabase': {
@@ -100,7 +105,10 @@ export function reduce(state, action) {
 
 export const isBusy = state => state.activity.kind === 'pending';
 
-export const hasUnsavedChanges = state => state.view.kind === 'page' && (state.view.edit === 'dirty' || state.view.edit === 'saving' || state.view.draft === true);
+export const hasUnsavedChanges = state => state.view.kind === 'page' && (state.view.edit === 'dirty' || state.view.edit === 'saving' || state.view.edit === 'outdated' || state.view.draft === true);
+
+// 進行中的動作完成時會換掉頁面內容（含附加區）：這段時間打的字會被丟掉，畫面要把編輯器設成唯讀。
+export const replacesPage = state => state.activity.kind === 'pending' && state.activity.replacesPage;
 
 export function pageIdFromHref(href, origin) {
   if (!origin || typeof href !== 'string') return null;

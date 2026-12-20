@@ -5,7 +5,7 @@ import './style.css';
 import { createStore, createActions } from './renderer/actions.js';
 import { createCodec, pageExtensions } from './renderer/markdown.js';
 import { createPageEditor, createAppendEditor, loadDocument } from './renderer/editor.js';
-import { pageHref, hasUnsavedChanges, isBusy } from './renderer/model.js';
+import { pageHref, hasUnsavedChanges, isBusy, replacesPage } from './renderer/model.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -70,7 +70,7 @@ function renderRecent(state) {
   }));
 }
 
-const STATE_TEXT = { clean: '已同步', dirty: '有未儲存的變更', saving: '儲存中…', stale: '已儲存，但重新載入失敗；請按「重新載入」後再編輯' };
+const STATE_TEXT = { clean: '已同步', dirty: '有未儲存的變更', saving: '儲存中…', stale: '已儲存，但重新載入失敗；請按「重新載入」後再編輯', outdated: '此頁已在伺服器變更，未存的修改無法存回；請先保留需要的內容，再按「重新載入」' };
 
 function renderPage(view, state) {
   if (shownPage !== view.page) {
@@ -80,12 +80,15 @@ function renderPage(view, state) {
     loadDocument(editor, view.page.doc);
     loadDocument(appendEditor, null);
   }
-  const editable = view.capability.kind === 'replace' && (view.edit === 'clean' || view.edit === 'dirty');
+  const locked = replacesPage(state);
+  const editable = view.capability.kind === 'replace' && (view.edit === 'clean' || view.edit === 'dirty') && !locked;
   editor.setEditable(editable, false);
+  appendEditor.setEditable(!locked, false);
   $('page-title').readOnly = !editable;
   $('append-panel').hidden = view.capability.kind !== 'appendOnly';
-  $('save').hidden = view.capability.kind !== 'replace' || view.edit === 'stale';
-  $('reload-page').hidden = view.edit !== 'stale';
+  const mustReload = view.edit === 'stale' || view.edit === 'outdated';
+  $('save').hidden = view.capability.kind !== 'replace' || mustReload;
+  $('reload-page').hidden = !mustReload;
   $('reload-page').disabled = isBusy(state);
   $('new-child').disabled = isBusy(state);
   $('save').disabled = view.edit !== 'dirty' || isBusy(state);
