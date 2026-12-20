@@ -2,7 +2,7 @@ import { mount } from './dom.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createCodec } from '../src/renderer/markdown.js';
+import { createCodec, load } from '../src/renderer/markdown.js';
 
 const { createPageEditor, createAppendEditor, loadDocument } = await import('../src/renderer/editor.js');
 const codec = createCodec();
@@ -112,14 +112,28 @@ test('圖片佔位在複製貼上（重新解析 HTML）後仍是圖片節點', 
   assert.equal(codec.toMarkdown(editor.getJSON()), '![示意圖](https://example.invalid/a_b.png)');
 });
 
-test('貼上的 secret 佔位若 raw 不是單一完整 secret 標籤，不會變成 secret 節點', () => {
+// 複製貼上、拖放都會讓 secret 經過一次 HTML 重新解析。
+const reparse = editor => editor.commands.setContent(editor.getHTML(), { emitUpdate: false });
+const attr = s => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+for (const raw of ['<secret id="s-1">••••••</secret>', '<secret id="s-2">a > b</secret>', '<secret id="s-3" note="x>y">值</secret>', '<secret id="s-4">a < b</secret>', '<secret id="s-5">多\n行</secret>']) {
+  test('secret 經 HTML 重新解析後原始標籤逐字保留：' + raw, () => {
+    const { doc, lossless } = load(codec, '前' + raw + '後');
+    assert.equal(lossless, true);
+    const editor = pageEditor();
+    loadDocument(editor, doc);
+    reparse(editor);
+    assert.equal(markdownOf(editor), '前' + raw + '後');
+  });
+}
+
+test('貼上的 secret 佔位若 raw 不是單一完整 secret 標籤，寫入前檢查擋下', () => {
+  for (const raw of ['<secret id="s-1">••</secret>\n# 注入', '<secret id="a">1</secret><secret id="b">2</secret>', '••••••', '']) {
+    const editor = pageEditor();
+    editor.commands.setContent('<p>x<span data-secret="" data-raw="' + attr(raw) + '">••••••</span></p>', { emitUpdate: false });
+    assert.throws(() => markdownOf(editor), /密碼標籤/, JSON.stringify(raw));
+  }
   const editor = pageEditor();
-  const forged = '<p>x<span data-secret="" data-raw=\'<secret id="s-1">••</secret>\n# 注入\'>••••••</span></p>';
-  editor.commands.setContent(forged, { emitUpdate: false });
-  const types = [];
-  editor.state.doc.descendants(n => { types.push(n.type.name); });
-  assert.equal(types.includes('secret'), false);
-  const ok = '<p>x<span data-secret="" data-raw=\'<secret id="s-1">••</secret>\'>••••••</span></p>';
-  editor.commands.setContent(ok, { emitUpdate: false });
-  assert.equal(codec.toMarkdown(editor.getJSON()), 'x<secret id="s-1">••</secret>');
+  editor.commands.setContent('<p>x<span data-secret="" data-raw="' + attr('<secret id="s-1">••</secret>') + '">••••••</span></p>', { emitUpdate: false });
+  assert.equal(markdownOf(editor), 'x<secret id="s-1">••</secret>');
 });
