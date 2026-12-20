@@ -28,10 +28,23 @@ const withView = (state, view) => ({ ...state, view });
 const sameEntry = (a, b) => !!a && !!b && a.kind === b.kind && a.id === b.id;
 const HISTORY_LIMIT = 100;
 
-function visit({ back, current, forward }, entry, via) {
+function move({ back, current, forward }, entry, via) {
   if (via === 'back' && sameEntry(back.at(-1), entry)) return { back: back.slice(0, -1), current: entry, forward: current ? [...forward, current] : forward };
   if (via === 'forward' && sameEntry(forward.at(-1), entry)) return { back: current ? [...back, current] : back, current: entry, forward: forward.slice(0, -1) };
   return { back: current ? [...back, current].slice(-HISTORY_LIMIT) : back, current: entry, forward: [] };
+}
+
+// 不變式：兩個堆疊的頂端都不等於 current，按「←」「→」一定換到另一個位置。
+// 經過搜尋（current 為 null）再開回原頁時，頂端會是同一頁，在這裡收掉。
+const dropTop = (stack, current) => {
+  let end = stack.length;
+  while (end > 0 && sameEntry(stack[end - 1], current)) end--;
+  return end === stack.length ? stack : stack.slice(0, end);
+};
+
+function visit(nav, entry, via) {
+  const next = move(nav, entry, via);
+  return { back: dropTop(next.back, next.current), current: next.current, forward: dropTop(next.forward, next.current) };
 }
 const pageView = state => (state.view.kind === 'page' ? state.view : null);
 

@@ -43,8 +43,9 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
     try { await fn(() => guard() && (arrive(), true)); } catch (e) { arrive(); dispatch({ type: 'loadFailed', label, text: message(e) }); }
   }, { replacesPage: true });
 
+  // 讀取中 task 什麼都不會做；先擋下，才不會先問「確定離開？」再沒有動作（與停用的按鈕一致）。
   function go(entry, via) {
-    if (!leaveOk()) return Promise.resolve();
+    if (isBusy(get()) || !leaveOk()) return Promise.resolve();
     if (entry.kind === 'page') {
       return opening('讀取頁面', entry, via, async commit => {
         const read = await readPage(entry.id);
@@ -111,7 +112,7 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
     back: () => step('back', 'back'),
     forward: () => step('forward', 'forward'),
     search: query => {
-      if (!leaveOk()) return Promise.resolve();
+      if (isBusy(get()) || !leaveOk()) return Promise.resolve();
       return task('搜尋', async () => {
         if (!query.trim()) throw new Error('請輸入搜尋文字');
         const guard = commitGuard();
