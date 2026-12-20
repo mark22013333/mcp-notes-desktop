@@ -1,0 +1,150 @@
+export const initialState = {
+  auth: 'unconfigured',
+  origin: null,
+  pending: null,
+  notice: { text: '', kind: '' },
+  workspaces: [],
+  pages: new Map(),
+  expanded: new Set(),
+  recentDatabases: [],
+  view: { kind: 'empty' }
+};
+
+export const replace = { kind: 'replace' };
+export const appendOnly = reason => ({ kind: 'appendOnly', reason });
+
+const isUnrepresentableMeta = key => key.length > 40 || /markdown/i.test(key);
+
+export function capability(page, lossless) {
+  if (!Number.isInteger(page.version)) return appendOnly('伺服器沒有提供版本號');
+  if (Object.keys(page.meta ?? {}).some(isUnrepresentableMeta)) return appendOnly('頁面含有 Markdown 無法表達的內容');
+  if (!lossless) return appendOnly('編輯器無法無損保留此頁格式');
+  return replace;
+}
+
+const withView = (state, view) => ({ ...state, view });
+const pageView = state => (state.view.kind === 'page' ? state.view : null);
+
+export function reduce(state, action) {
+  switch (action.type) {
+    case 'status':
+      return { ...state, auth: !action.configured ? 'unconfigured' : action.signedIn ? 'signedIn' : 'signedOut', origin: action.origin ?? null };
+    case 'signedIn':
+      return { ...state, auth: 'signedIn' };
+    case 'signedOut':
+      return { ...initialState, auth: 'signedOut', origin: state.origin, notice: state.notice };
+    case 'pending':
+      return { ...state, pending: action.label };
+    case 'notice':
+      return { ...state, notice: { text: action.text, kind: action.kind ?? '' } };
+    case 'workspaces':
+      return { ...state, workspaces: action.workspaces };
+    case 'pageCached': {
+      const pages = new Map(state.pages);
+      pages.set(action.page.id, action.page);
+      return { ...state, pages };
+    }
+    case 'toggle': {
+      const expanded = new Set(state.expanded);
+      if (expanded.has(action.id)) expanded.delete(action.id); else expanded.add(action.id);
+      return { ...state, expanded };
+    }
+    case 'openPage':
+      return withView(state, { kind: 'page', page: action.page, capability: action.capability, edit: 'clean' });
+    case 'edited': {
+      const view = pageView(state);
+      if (!view || view.edit !== 'clean' || view.capability.kind !== 'replace') return state;
+      return withView(state, { ...view, edit: 'dirty' });
+    }
+    case 'saving': {
+      const view = pageView(state);
+      return view && view.edit === 'dirty' ? withView(state, { ...view, edit: 'saving' }) : state;
+    }
+    case 'saveFailed': {
+      const view = pageView(state);
+      return view && view.edit === 'saving' ? withView(state, { ...view, edit: 'dirty' }) : state;
+    }
+    case 'openDatabase': {
+      const recentDatabases = [{ id: action.id, title: action.title }, ...state.recentDatabases.filter(d => d.id !== action.id)].slice(0, 10);
+      return { ...withView(state, { kind: 'database', id: action.id, table: action.table, raw: action.raw }), recentDatabases };
+    }
+    case 'search':
+      return withView(state, { kind: 'search', query: action.query, results: action.results });
+    case 'empty':
+      return withView(state, { kind: 'empty' });
+    default:
+      throw new Error('未知的動作：' + action.type);
+  }
+}
+
+export const hasUnsavedChanges = state => state.view.kind === 'page' && state.view.edit !== 'clean';
+
+export function pageIdFromHref(href, origin) {
+  if (!origin || typeof href !== 'string') return null;
+  let url;
+  try { url = new URL(href); } catch { return null; }
+  if (url.origin !== origin) return null;
+  const m = /^\/p\/([^/?#]+)\/?$/.exec(url.pathname);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+export const pageHref = (origin, id) => origin + '/p/' + encodeURIComponent(id);
+
+const text = v => (v === null || v === undefined ? '' : typeof v === 'string' ? v : Array.isArray(v) ? v.map(text).join(', ') : typeof v === 'object' ? text(v.name ?? v.title ?? v.value ?? JSON.stringify(v)) : String(v));
+const CHOICE = new Set(['select', 'status', 'multi_select']);
+
+function parseProperty(name, p) {
+  if (!p || typeof p !== 'object' || typeof (p.name ?? name) !== 'string') return null;
+  const type = typeof p.type === 'string' ? p.type : 'text';
+  const raw = p.options ?? p[type]?.options ?? [];
+  const options = Array.isArray(raw) ? raw.map(o => text(o)).filter(Boolean) : [];
+  return { name: p.name ?? name, type, options: CHOICE.has(type) ? options : [] };
+}
+
+export function parseTable(data) {
+  const root = data && typeof data === 'object' ? data : null;
+  if (!root) return null;
+  const props = root.properties ?? root.schema;
+  const list = Array.isArray(props) ? props.map(p => parseProperty(undefined, p)) : props && typeof props === 'object' ? Object.entries(props).map(([k, p]) => parseProperty(k, p)) : null;
+  const rowsRaw = root.rows ?? root.results ?? root.records;
+  if (!list || list.some(p => !p) || !Array.isArray(rowsRaw)) return null;
+  const rows = [];
+  for (const r of rowsRaw) {
+    if (!r || typeof r !== 'object' || typeof r.id !== 'string') return null;
+    const values = r.values && typeof r.values === 'object' ? r.values : {};
+    rows.push({ id: r.id, title: text(r.title), url: typeof r.url === 'string' ? r.url : null, values: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, text(v)])) });
+  }
+  return { properties: list.filter(p => p.type !== 'title'), rows };
+}
+
+export function toValue(type, input) {
+  const s = String(input).trim();
+  switch (type) {
+    case 'number': {
+      if (s === '') return null;
+      const n = Number(s);
+      if (!Number.isFinite(n)) throw new Error('請輸入數字');
+      return n;
+    }
+    case 'checkbox':
+      return s === 'true' || s === '是' || s === '✓';
+    case 'multi_select':
+      return s ? s.split(/\s*[,，]\s*/).filter(Boolean) : [];
+    case 'date':
+      if (s && !/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new Error('日期格式為 YYYY-MM-DD');
+      return s || null;
+    default:
+      return s;
+  }
+}
+
+export function idFromInput(input) {
+  const s = String(input).trim();
+  try {
+    const url = new URL(s);
+    const last = url.pathname.split('/').filter(Boolean).pop();
+    return last ? decodeURIComponent(last) : s;
+  } catch {
+    return s;
+  }
+}

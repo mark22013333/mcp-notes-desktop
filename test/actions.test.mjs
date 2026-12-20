@@ -1,0 +1,157 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createStore, createActions } from '../src/renderer/actions.js';
+import { createCodec } from '../src/renderer/markdown.js';
+import { capability, pageIdFromHref, parseTable, toValue, idFromInput, reduce, initialState } from '../src/renderer/model.js';
+
+const codec = createCodec();
+const ORIGIN = 'https://notes.example.invalid';
+
+function page(over = {}) {
+  return { id: 'p-1', title: '範例頁', icon: null, url: ORIGIN + '/p/p-1', workspaceId: 'w-1', parentId: null, version: 3, children: [], meta: { id: 'p-1', version: '3' }, markdown: '# 範例\n\n內文', ...over };
+}
+
+function harness(responses, { confirm = () => true } = {}) {
+  const calls = [];
+  const notes = {
+    status: async () => ({ signedIn: true, configured: true, persistent: true, origin: ORIGIN }),
+    call: async (name, args) => {
+      calls.push([name, structuredClone(args)]);
+      const next = responses[name]?.shift();
+      if (next instanceof Error) throw next;
+      if (next === undefined) throw new Error('mock 沒有準備 ' + name + ' 的回應');
+      return next;
+    }
+  };
+  const store = createStore();
+  const actions = createActions({ notes, store, codec, confirm });
+  return { calls, store, actions };
+}
+
+const doc = markdown => codec.toDoc(markdown);
+
+test('可無損的頁面開成 replace，編輯後儲存帶讀取時版本並重新讀取', async () => {
+  const { calls, store, actions } = harness({ readNote: [{ data: page() }, { data: page({ version: 4, markdown: '# 範例\n\n改過' }) }], editNote: [{ data: null, text: 'ok' }] });
+  await actions.openPage('p-1');
+  assert.deepEqual(store.get().view.capability, { kind: 'replace' });
+  assert.equal(store.get().view.edit, 'clean');
+  actions.edited();
+  assert.equal(store.get().view.edit, 'dirty');
+  await actions.save({ doc: doc('# 範例\n\n改過'), title: '新標題' });
+  assert.deepEqual(calls[1], ['editNote', { noteId: 'p-1', mode: 'replace', version: 3, content: '# 範例\n\n改過', title: '新標題' }]);
+  assert.equal(calls[2][0], 'readNote');
+  assert.equal(store.get().view.page.version, 4);
+  assert.equal(store.get().view.edit, 'clean');
+});
+
+test('儲存失敗回到 dirty、顯示錯誤、不自動重試', async () => {
+  const { calls, store, actions } = harness({ readNote: [{ data: page() }], editNote: [new Error('version mismatch')] });
+  await actions.openPage('p-1');
+  actions.edited();
+  await actions.save({ doc: doc('# 範例\n\n改過'), title: '範例頁' });
+  assert.equal(store.get().view.edit, 'dirty');
+  assert.equal(store.get().notice.kind, 'error');
+  assert.match(store.get().notice.text, /version mismatch/);
+  assert.equal(calls.filter(c => c[0] === 'editNote').length, 1);
+  assert.equal('title' in calls[1][1], false);
+});
+
+test('未編輯（clean）時不送出 replace', async () => {
+  const { calls, actions } = harness({ readNote: [{ data: page() }] });
+  await actions.openPage('p-1');
+  await actions.save({ doc: doc('# 範例\n\n內文'), title: '範例頁' });
+  assert.equal(calls.length, 1);
+});
+
+test('有損頁面變 appendOnly，不可 replace，只能附加', async () => {
+  const lossy = page({ markdown: '* 星號清單' });
+  const { calls, store, actions } = harness({ readNote: [{ data: lossy }, { data: page({ version: 4, markdown: '* 星號清單\n\n附加' }) }], editNote: [{ data: null, text: 'ok' }] });
+  await actions.openPage('p-1');
+  assert.deepEqual(store.get().view.capability, { kind: 'appendOnly', reason: '編輯器無法無損保留此頁格式' });
+  actions.edited();
+  assert.equal(store.get().view.edit, 'clean');
+  await actions.save({ doc: doc('改壞'), title: 'x' });
+  assert.equal(calls.length, 1);
+  assert.equal(await actions.append(doc('附加')), true);
+  assert.deepEqual(calls[1], ['editNote', { noteId: 'p-1', mode: 'append', content: '附加' }]);
+  assert.equal(calls[2][0], 'readNote');
+});
+
+test('version 為 null 或 meta 標示無法表達時為 appendOnly', () => {
+  assert.equal(capability(page({ version: null }), true).kind, 'appendOnly');
+  assert.equal(capability(page({ meta: { ['This page contains content that cannot be represented in markdown and will be lost']: 'true' } }), true).kind, 'appendOnly');
+  assert.equal(capability(page(), true).kind, 'replace');
+});
+
+test('有未存變更時離開頁面要確認，取消就留在原頁', async () => {
+  const { calls, store, actions } = harness({ readNote: [{ data: page() }] }, { confirm: () => false });
+  await actions.openPage('p-1');
+  actions.edited();
+  await actions.openPage('p-2');
+  assert.equal(store.get().view.page.id, 'p-1');
+  assert.equal(calls.length, 1);
+});
+
+const tableData = {
+  title: '任務',
+  properties: { 名稱: { type: 'title' }, 狀態: { type: 'status', options: [{ name: '待辦' }, { name: '完成' }] }, 標籤: { type: 'multi_select', options: [{ name: '甲' }, { name: '乙' }] }, 點數: { type: 'number' }, 到期: { type: 'date' } },
+  rows: [{ id: 'r-1', title: '第一筆', url: ORIGIN + '/p/r-1', values: { 狀態: '待辦', 標籤: ['甲'], 點數: 2 } }]
+};
+
+test('資料庫：解析欄位與資料列，記入最近開啟', async () => {
+  const { store, actions } = harness({ tableRead: [{ data: tableData }] });
+  await actions.openDatabase(ORIGIN + '/db/t-1');
+  const view = store.get().view;
+  assert.equal(view.kind, 'database');
+  assert.equal(view.id, 't-1');
+  assert.deepEqual(view.table.properties.map(p => [p.name, p.type]), [['狀態', 'status'], ['標籤', 'multi_select'], ['點數', 'number'], ['到期', 'date']]);
+  assert.deepEqual(view.table.properties[0].options, ['待辦', '完成']);
+  assert.deepEqual(view.table.rows[0].values, { 狀態: '待辦', 標籤: '甲', 點數: '2' });
+  assert.deepEqual(store.get().recentDatabases, [{ id: 't-1', title: '任務' }]);
+});
+
+test('資料庫：新增列依欄位型別轉換值，寫入後重新查詢', async () => {
+  const { calls, actions } = harness({ tableRead: [{ data: tableData }, { data: tableData }], addRecord: [{ data: null, text: 'ok' }] });
+  await actions.openDatabase('t-1');
+  await actions.addRow({ title: ' 新任務 ', inputs: { 狀態: '完成', 標籤: '甲, 乙', 點數: '5', 到期: '2026-01-31', 不存在: 'x' } });
+  assert.deepEqual(calls[1], ['addRecord', { tableId: 't-1', title: '新任務', values: { 狀態: '完成', 標籤: ['甲', '乙'], 點數: 5, 到期: '2026-01-31' } }]);
+  assert.equal(calls[2][0], 'tableRead');
+});
+
+test('資料庫：編輯儲存格與標題走 editRecord', async () => {
+  const { calls, actions } = harness({ tableRead: [{ data: tableData }, { data: tableData }, { data: tableData }], editRecord: [{ data: null, text: 'ok' }, { data: null, text: 'ok' }] });
+  await actions.openDatabase('t-1');
+  await actions.editCell({ rowId: 'r-1', property: '狀態', input: '完成' });
+  await actions.editCell({ rowId: 'r-1', property: null, input: '改名' });
+  assert.deepEqual(calls[1], ['editRecord', { recordId: 'r-1', values: { 狀態: '完成' } }]);
+  assert.deepEqual(calls[3], ['editRecord', { recordId: 'r-1', title: '改名' }]);
+});
+
+test('資料庫：無法辨識的回應保留原始文字', async () => {
+  const { store, actions } = harness({ tableRead: [{ data: null, text: '純文字回應' }] });
+  await actions.openDatabase('t-9');
+  assert.equal(store.get().view.table, null);
+  assert.equal(store.get().view.raw, '純文字回應');
+});
+
+test('欄位值轉換拒絕錯誤格式', () => {
+  assert.throws(() => toValue('number', 'abc'), /數字/);
+  assert.throws(() => toValue('date', '2026/1/1'), /YYYY-MM-DD/);
+  assert.equal(toValue('checkbox', 'true'), true);
+  assert.equal(parseTable({ properties: [], rows: [{ title: '缺 id' }] }), null);
+  assert.equal(parseTable({ properties: [{ name: 'A', type: 'text' }], rows: [] }).properties[0].name, 'A');
+});
+
+test('頁面連結只認同 origin 的 /p/<id>', () => {
+  assert.equal(pageIdFromHref(ORIGIN + '/p/abc-1', ORIGIN), 'abc-1');
+  assert.equal(pageIdFromHref('https://other.example.invalid/p/abc', ORIGIN), null);
+  assert.equal(pageIdFromHref(ORIGIN + '/x/abc', ORIGIN), null);
+  assert.equal(pageIdFromHref('javascript:alert(1)', ORIGIN), null);
+  assert.equal(idFromInput(' ' + ORIGIN + '/p/abc '), 'abc');
+});
+
+test('reducer 拒絕未知動作，登出清掉頁面狀態', () => {
+  assert.throws(() => reduce(initialState, { type: 'nope' }));
+  const s = reduce({ ...initialState, auth: 'signedIn', view: { kind: 'search', query: 'a', results: [] } }, { type: 'signedOut' });
+  assert.deepEqual([s.auth, s.view.kind], ['signedOut', 'empty']);
+});
