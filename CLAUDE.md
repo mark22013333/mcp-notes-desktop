@@ -5,13 +5,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## 指令
 
 ```bash
-npm test                      # node --test test/*.test.cjs；純 Node 內建，不需 npm install 也能跑
+npm install
+npm test                      # node --test：test/*.test.cjs（core）＋ test/*.test.mjs（renderer 純邏輯，需 node_modules）
 node --test --test-name-pattern="SSE" test/core.test.cjs   # 只跑名稱符合的測試
-npm start                     # electron .（需先 npm install）
-npm run dist:mac              # electron-builder，產出 Apple Silicon DMG
+npm run build                 # vite build：src/index.html → renderer-dist/
+npm start                     # vite build && electron .
+npm run dist:mac              # vite build && electron-builder，產出 Apple Silicon DMG
 ```
 
-沒有 lint、bundler 或 TypeScript。原始碼為 CommonJS（`.cjs`），renderer 為純瀏覽器 JS，直接由 `index.html` 載入。
+沒有 lint 或 TypeScript。package 是 `"type":"module"`：主程序與 preload 維持 CommonJS（`.cjs`、不打包）；renderer 是 ESM，由 Vite（`vite.config.js`，root 為 `src/`）打包到 `renderer-dist/`（已 gitignore）。electron-builder 的 `files` 只收 `src/*.cjs`、`renderer-dist/**/*` 與 `package.json`；TipTap 等套件都在 devDependencies，因為已打包進 renderer-dist，不需要進 app 的 node_modules。
 
 執行期設定檔路徑：`$MCP_NOTES_PROFILE`，預設 `~/.config/mcp-notes/profile.local.json`（格式見 `profile.example.json`）。profile 不存在或驗證失敗時 App 仍會啟動，只是 `configured:false`，登入會被拒。
 
@@ -21,9 +23,14 @@ Electron 三層，安全邊界是設計重點：
 
 - **`src/core.cjs`**：不依賴 Electron 的純邏輯，測試全部針對這層。包含 profile 驗證（`verifyProfile`）、OAuth 2.1 流程（同 origin discovery → 動態 client 註冊 → PKCE S256 → `127.0.0.1` 隨機埠 loopback callback → token／refresh／revoke）、MCP Streamable HTTP client（`MCP` 類別：`initialize` → `notifications/initialized`、`Mcp-Session-Id`、JSON 或 SSE 回應、`tools/list` 分頁）、`extract`（把 `structuredContent` 或單一 JSON 文字轉成 `{data,text}`）、`validate`（App 操作的參數白名單）、`mapAction`（App 操作名 → profile 指定的遠端工具名與參數鍵）。所有網路函式都接受可注入的 `fetcher`，測試以 mock `Response` 取代真實伺服器。
 - **`src/main.cjs`**：主程序。持有 token（`safeStorage` 加密存到 `userData/session.enc`；Linux 的 `basic_text` 後端視為不安全而不落地）。IPC 透過 `handle()` 註冊，每個 handler 都會檢查來源 frame（`trusted`），並以 `exclusive()` 佇列序列化執行。`notes:call` 的流程是 `validate` → 寫入類操作跳原生確認對話框 → `mapAction` → `mcp.call`。
-- **`src/text-format.cjs`**：伺服器的工具都沒有 outputSchema，`spaces`／`findNotes`／`readNote` 回的是純文字。`main.cjs` 在 `extract` 得到 `data:null` 時，依操作名稱用這裡的解析器轉成結構化資料：工作區清單是縮排的 `- 標題 (id: …)`；搜尋結果每筆是 `- 標題` 加上縮排的 `key: value`；頁面是 `# 標題`、header 行、`child pages:` 清單，本文在 `<content>…</content>` 裡，版本號來自 `version:`。解析失敗就回 `null`，UI 退回原始回應檢視。頁面之間的連結是指向 `…/p/<id>` 的一般 Markdown 連結。
-- **`src/preload.cjs`**：`contextBridge` 只暴露 `window.notes` 的六個方法；renderer 永遠拿不到 token。
-- **`src/renderer.js`**：UI 狀態機（create／read／append／replace 模式），只用 `textContent` 顯示遠端內容，未知回傳格式時引導使用者看「原始回應」面板。
+- **`src/text-format.cjs`**：伺服器的工具都沒有 outputSchema，`spaces`／`findNotes`／`readNote` 回的是純文字。`main.cjs` 在 `extract` 得到 `data:null` 時，依操作名稱用這裡的解析器轉成結構化資料：工作區清單是縮排的 `- 標題 (id: …)`，括號內 id 後可能有 `locked: no access`（解析成 `locked` 欄位，這種頁 readNote 會回 Not found，側欄顯示為不可點）；搜尋結果每筆是 `- 標題` 加上縮排的 `key: value`；頁面是 `# 標題`、header 行、`child pages:` 清單，本文在 `<content>…</content>` 裡，版本號來自 `version:`。解析失敗就回 `null`，UI 顯示「無法辨識」錯誤（資料庫則顯示原始回應）。頁面之間的連結是指向 `…/p/<id>` 的一般 Markdown 連結。
+- **`src/preload.cjs`**：`contextBridge` 只暴露 `window.notes` 的六個方法；renderer 永遠拿不到 token。`notes:status` 另回 profile `server` 的 origin，renderer 用它辨識與產生頁面連結。
+- **renderer**（Vite 打包，`src/index.html` 是入口，CSP 維持 `script-src 'self'`、`style-src 'self'`、`connect-src 'none'`）：
+  - `src/renderer/markdown.js`：Markdown 與 TipTap 文件互轉的唯一路徑。用 `MarkdownManager`（不需 editor，可在 Node 測）加 `getSchema`。`<secret …>…</secret>` 是不可編輯的 inline atom，序列化逐字輸出；原始 HTML 一律當字面文字（覆寫 `parseHTMLToken`，不走 DOMParser）。`load()` 做無損檢查：解析再序列化，經 `normalize`（只容許行尾空白、首尾換行與表格欄寬／分隔線長度）後須與原文相同。`toMarkdownChecked()` 在寫回前再確認輸出讀回來是同一份文件。顯示層把遠端圖片換成佔位文字（CSP 不載遠端圖），連結只允許 http/https/mailto，同 origin 的 `/p/<id>` 標成頁面連結。
+  - `src/renderer/model.js`：純資料與 reducer。狀態為 `auth`（unconfigured／signedOut／signedIn）、`activity`（idle／pending(動作名)／failed(動作名, 訊息)／info，每個動作開始時清掉上一次的錯誤）、`view`（empty／page／database／search／failed；開頁或開資料庫失敗時進 failed，不保留上一頁）、頁面 `edit`（clean／dirty／saving）與 `capability`（replace／appendOnly(原因)）。`capability()` 在 version 非整數、meta 有「Markdown 表達不了」的 key、或無損檢查失敗時給 appendOnly。另有資料庫回應解析 `parseTable` 與欄位值轉換 `toValue`。
+  - `src/renderer/actions.js`：所有遠端呼叫與狀態轉移（讀頁、儲存、附加、資料庫查詢／新增列／編輯儲存格），以注入的 `notes` 呼叫，測試用 mock。
+  - `src/renderer/editor.js`：TipTap 頁面編輯器（`injectCSS:false`，樣式由 renderer.js import）、`/` 指令選單（`@tiptap/suggestion`，`startOfLine`）、頁面連結點擊導覽。
+  - `src/renderer.js`：入口，把 store 狀態畫到 DOM（遠端字串只經 `textContent` 或編輯器 schema），接上事件。
 
 ### 新增或修改一個 App 操作要同步的地方
 
@@ -31,7 +38,7 @@ Electron 三層，安全邊界是設計重點：
 
 1. `core.cjs` 的 `validate`：`keys`（允許的參數）與 `required`。
 2. `main.cjs` 的寫入操作清單（`['createNote','editNote','addRecord','editRecord']`），決定是否跳確認對話框。
-3. `renderer.js` 的呼叫端。
+3. `src/renderer/actions.js` 的呼叫端。
 4. `profile.example.json` 與 README 的操作對照表。
 
 現況備註：`validate` 已允許 `downloadAttachment` 與 `tableRead.where`，但 README、範例 profile、UI 都還沒有對應。
@@ -47,4 +54,4 @@ Electron 三層，安全邊界是設計重點：
 
 ## 現況限制（README）
 
-尚未對任何真實遠端服務實機登入，也還沒完成 macOS 打包與完整 UI 驗證；測試只涵蓋 `core.cjs`，`main.cjs`／`renderer.js` 沒有自動化測試。
+已對一個真實服務做過唯讀實機驗證（讀樹、讀頁、搜尋、頁面連結導覽、`/` 選單）；寫入只用 mock 測過。還沒完成 macOS 打包驗證。`main.cjs` 與 DOM 綁定（`src/renderer.js`、`editor.js`）沒有自動化測試，renderer 的純邏輯（markdown／model／actions）有。
