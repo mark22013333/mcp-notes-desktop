@@ -53,3 +53,46 @@ test('回傳的不是圖片 data URL 時不放進 <img>', async () => {
   await settle();
   assert.equal(editor.view.dom.querySelector('img'), null);
 });
+
+const many = n => Array.from({ length: n }, (_, i) => `![圖 ${i}](https://notes.example.invalid/api/files/f-${i})`).join('\n\n');
+
+test('一頁多張圖一次只向主程序要一張；離開頁面後還沒送出的不再送出', async () => {
+  const pending = [];
+  const requested = [];
+  const editor = createPageEditor({ element: mount(), menu: mount(), origin: 'https://notes.example.invalid', onUpdate: () => {}, onPageLink: () => {}, onNavigate: () => {}, loadImage: src => { requested.push(src); return new Promise(r => pending.push(r)); } });
+  loadDocument(editor, codec.toDoc(many(5)));
+  await settle();
+  assert.deepEqual(requested, ['https://notes.example.invalid/api/files/f-0']);
+  pending.shift()({ src: DATA });
+  await settle();
+  assert.equal(requested.length, 2);
+  loadDocument(editor, codec.toDoc('別頁'));
+  pending.shift()({ src: DATA });
+  await settle();
+  assert.equal(requested.length, 2);
+  loadDocument(editor, codec.toDoc(many(1)));
+  await settle();
+  assert.equal(requested.length, 3);
+});
+
+for (const html of [
+  '<p>a</p><span class="image-placeholder" data-src="data:image/png;base64,AAAA" data-alt="x">圖片</span>',
+  '<p>a</p><span class="image-placeholder" data-src=" DATA:image/png;base64,AAAA" data-alt="x">圖片</span>',
+  '<p>a</p><img src="DATA:image/png;base64,AAAA" alt="y">',
+  '<p>a</p><img src=" data:image/png;base64,AAAA" alt="y">',
+  '<p>a</p><img src="javascript:alert(1)" alt="y">'
+]) {
+  test('貼上或拖放的圖片只接受 http(s) 網址，data URL 進不了文件：' + html.slice(9, 50), () => {
+    const { editor } = open(async () => ({ error: 'x' }));
+    editor.commands.setContent(html, { emitUpdate: false });
+    const images = editor.getJSON().content.filter(n => n.type === 'image');
+    assert.deepEqual(images, []);
+    assert.equal(codec.toMarkdownChecked(editor.getJSON()).includes('data:'), false);
+  });
+}
+
+test('寫入前檢查擋下任何 data URL 圖片；頁面原文含 data URL 時只能附加', () => {
+  const doc = { type: 'doc', content: [{ type: 'image', attrs: { src: 'Data:image/png;base64,AAAA', alt: 'x', title: null } }] };
+  assert.throws(() => codec.toMarkdownChecked(doc), /data URL/);
+  assert.equal(load(codec, '![x](data:image/png;base64,AAAA)').lossless, false);
+});
