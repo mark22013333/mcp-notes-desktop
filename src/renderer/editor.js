@@ -89,7 +89,15 @@ export function createPageEditor({ element, menu, origin, onUpdate, onPageLink, 
     element,
     injectCSS: false,
     extensions: [...pageExtensions({ origin }), slashMenu(menu, onPageLink)],
+    // 唯讀時（讀取中、stale、outdated）仍要能聚焦，使用者才有辦法先複製未存的內容。
+    editorProps: { attributes: { tabindex: '0' } },
     onUpdate: ({ editor }) => { if (editor.isEditable) onUpdate(); }
+  });
+  // 唯讀的聚焦元素上 ⌘A 會選到整個視窗；改成只選編輯器內容，⌘C 才複製得到這一頁。
+  editor.view.dom.addEventListener('keydown', e => {
+    if (editor.isEditable || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'a') return;
+    e.preventDefault();
+    window.getSelection().selectAllChildren(editor.view.dom);
   });
   element.addEventListener('click', e => {
     const a = e.target.closest?.('a');

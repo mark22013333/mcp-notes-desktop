@@ -1,8 +1,5 @@
-import { reduce, initialState, capability, parseTable, toValue, idFromInput, hasUnsavedChanges, isBusy, createdPageId } from './model.js';
+import { reduce, initialState, capability, parseTable, toValue, idFromInput, hasUnsavedChanges, isBusy, isEmptyDoc, createdPageId } from './model.js';
 import { load } from './markdown.js';
-
-// trim() 不認零寬字元；只剩這些字元的內容等同空白。
-const isBlank = s => !s.replace(/[\s\u200B-\u200D\uFEFF]/g, '');
 
 const message = e => String(e?.message || e).replace(/^Error invoking remote method '[^']+': Error: /, '');
 
@@ -24,13 +21,24 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
     catch (e) { dispatch({ type: 'failed', text: message(e) }); return undefined; }
   }
 
-  // 開啟失敗時主區換成錯誤檢視，不留著上一頁的「已同步」狀態。
-  const opening = (label, fn) => task(label, async () => {
-    try { await fn(); } catch (e) { dispatch({ type: 'loadFailed', label, text: message(e) }); }
-  }, { replacesPage: true });
-
   const call = (name, args) => notes.call(name, args);
   const leaveOk = () => !hasUnsavedChanges(get()) || confirm('這一頁有尚未儲存的變更，確定離開？');
+
+  // 會在完成時換掉主區內容的動作，發起時要是已經問過離開（或本來就沒有未存變更），等待期間才冒出的未存變更也得問過。
+  // 編輯器在等待期間是唯讀的，這是第二道防線：不能讓任何一個漏掉唯讀的入口無聲丟字。
+  function commitGuard() {
+    const askedAtStart = hasUnsavedChanges(get());
+    return () => {
+      if (askedAtStart || leaveOk()) return true;
+      dispatch({ type: 'message', text: '已取消，保留目前頁面的未存變更。', tone: 'ok' });
+      return false;
+    };
+  }
+
+  // 開啟失敗時主區換成錯誤檢視，不留著上一頁的「已同步」狀態。
+  const opening = (label, fn) => task(label, async () => {
+    try { await fn(commitGuard()); } catch (e) { dispatch({ type: 'loadFailed', label, text: message(e) }); }
+  }, { replacesPage: true });
 
   async function readPage(id) {
     const r = await call('readNote', { id });
@@ -58,9 +66,12 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
     }),
     logout: () => task('登出', async () => {
       if (!leaveOk()) return;
+      const guard = commitGuard();
       const r = await notes.logout();
-      dispatch({ type: 'message', text: r.warning || '已登出。', tone: r.warning ? 'error' : 'ok' });
-      dispatch({ type: 'signedOut' });
+      // 授權已撤銷，拒絕離開時只切換登入狀態，頁面與未存內容留著。
+      const keepView = !guard();
+      dispatch({ type: 'message', text: r.warning || (keepView ? '已登出，保留目前頁面的未存內容。' : '已登出。'), tone: r.warning ? 'error' : 'ok' });
+      dispatch({ type: 'signedOut', keepView });
     }, { replacesPage: true }),
     loadWorkspaces: () => task('載入工作區', async () => {
       const r = await call('spaces', {});
@@ -74,14 +85,18 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
     }),
     openPage: id => {
       if (!leaveOk()) return Promise.resolve();
-      return opening('讀取頁面', async () => show(await readPage(id)));
+      return opening('讀取頁面', async guard => {
+        const read = await readPage(id);
+        if (guard()) show(read);
+      });
     },
     search: query => {
       if (!leaveOk()) return Promise.resolve();
       return task('搜尋', async () => {
         if (!query.trim()) throw new Error('請輸入搜尋文字');
+        const guard = commitGuard();
         const r = await call('findNotes', { query });
-        dispatch({ type: 'search', query, results: Array.isArray(r.data?.pages) ? r.data.pages : [] });
+        if (guard()) dispatch({ type: 'search', query, results: Array.isArray(r.data?.pages) ? r.data.pages : [] });
       }, { replacesPage: true });
     },
     findPages: async query => {
@@ -93,8 +108,8 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
       const view = get().view;
       if (view.kind !== 'page' || view.capability.kind !== 'replace' || view.edit !== 'dirty') return Promise.resolve();
       return task('儲存', async () => {
+        if (isEmptyDoc(doc) && !isEmptyDoc(view.page.doc)) throw new Error('要寫回的內容是空白，但原頁有內容；為避免整頁被清空，已停止儲存');
         const content = codec.toMarkdownChecked(doc);
-        if (isBlank(content) && !isBlank(view.page.markdown)) throw new Error('要寫回的內容是空白，但原頁有內容；為避免整頁被清空，已停止儲存');
         dispatch({ type: 'saving' });
         const args = { noteId: view.page.id, mode: 'replace', version: view.page.version, content };
         if (title && title !== view.page.title) args.title = title;
@@ -117,8 +132,8 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
       const view = get().view;
       if (view.kind !== 'page') return Promise.resolve(false);
       return task('附加', async () => {
+        if (isEmptyDoc(doc)) throw new Error('請先輸入要附加的內容');
         const content = codec.toMarkdownChecked(doc);
-        if (isBlank(content)) throw new Error('請先輸入要附加的內容');
         await call('editNote', { noteId: view.page.id, mode: 'append', content });
         // 已寫入就回報成功讓附加區清空；附加沒有版本保護，讓使用者重送會重複附加。
         try { show(await readPage(view.page.id)); }
@@ -145,22 +160,28 @@ export function createActions({ notes, store, codec, confirm = () => true }) {
       }
       const id = createdPageId(response, { origin: get().origin, exclude: new Set([parentId]), before: before && new Set(before.map(p => p.id)), after, title: name });
       if (!id) { dispatch({ type: 'message', text: '已建立「' + name + '」，已重新整理清單，請從側欄開啟。' + outdatedNote(), tone: 'ok' }); return true; }
-      if (hasUnsavedChanges(get())) { dispatch({ type: 'message', text: '已建立「' + name + '」。目前頁面有未存變更，未自動開啟。' + outdatedNote(), tone: 'ok' }); return true; }
-      try { show(await readPage(id)); }
+      const keepCurrent = () => { dispatch({ type: 'message', text: '已建立「' + name + '」。目前頁面有未存變更，未自動開啟。' + outdatedNote(), tone: 'ok' }); return true; };
+      if (hasUnsavedChanges(get())) return keepCurrent();
+      let created;
+      try { created = await readPage(id); }
       catch (e) {
         dispatch({ type: 'message', text: '已建立「' + name + '」，但開啟失敗（' + message(e) + '）。', tone: 'error' });
         return true;
       }
+      // 讀取新頁期間才冒出的未存變更（例如對話框被取消後在原頁打字）不能被新頁蓋掉。
+      if (hasUnsavedChanges(get())) return keepCurrent();
+      show(created);
       dispatch({ type: 'message', text: '已建立並開啟「' + name + '」。', tone: 'ok' });
       return true;
-    }).then(Boolean),
+    }, { replacesPage: true }).then(Boolean),
     openDatabase: input => {
       if (!leaveOk()) return Promise.resolve();
-      return opening('讀取資料庫', async () => {
+      return opening('讀取資料庫', async guard => {
         const id = idFromInput(input);
         if (!id) throw new Error('請輸入資料庫 ID 或網址');
         const r = await call('tableRead', { tableId: id, limit: 100 });
         const table = parseTable(r.data);
+        if (!guard()) return;
         dispatch({ type: 'openDatabase', id, title: r.data?.title || id, table, raw: table ? null : (r.text || JSON.stringify(r.data, null, 2) || '') });
       });
     },

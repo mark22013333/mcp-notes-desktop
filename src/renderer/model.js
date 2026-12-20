@@ -31,7 +31,7 @@ export function reduce(state, action) {
     case 'signedIn':
       return { ...state, auth: 'signedIn' };
     case 'signedOut':
-      return { ...initialState, auth: 'signedOut', origin: state.origin, activity: state.activity };
+      return { ...initialState, auth: 'signedOut', origin: state.origin, activity: state.activity, ...(action.keepView ? { view: state.view } : {}) };
     case 'start':
       return state.activity.kind === 'pending' ? state : { ...state, activity: { kind: 'pending', label: action.label, message: null, replacesPage: action.replacesPage === true } };
     case 'message':
@@ -109,6 +109,18 @@ export const hasUnsavedChanges = state => state.view.kind === 'page' && (state.v
 
 // 進行中的動作完成時會換掉頁面內容（含附加區）：這段時間打的字會被丟掉，畫面要把編輯器設成唯讀。
 export const replacesPage = state => state.activity.kind === 'pending' && state.activity.replacesPage;
+
+// 看不見的字元：空白、控制與格式字元（零寬、連字符提示、方向標記、word joiner）、預設忽略的碼點，另加兩個填充字元。
+const INVISIBLE = /[\p{White_Space}\p{Z}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u3164\u2800]/u;
+const hasVisibleText = text => [...text].some(ch => !INVISIBLE.test(ch));
+
+// 文件沒有任何可見文字，也沒有圖片或密碼這類有意義的節點，就算空（空待辦、空程式碼區塊、只有分隔線都是）。
+export function isEmptyDoc(node) {
+  if (!node) return true;
+  if (node.type === 'secret' || node.type === 'image') return false;
+  if (typeof node.text === 'string') return !hasVisibleText(node.text);
+  return (node.content ?? []).every(isEmptyDoc);
+}
 
 export function pageIdFromHref(href, origin) {
   if (!origin || typeof href !== 'string') return null;
