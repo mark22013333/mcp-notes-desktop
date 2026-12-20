@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore, createActions } from '../src/renderer/actions.js';
 import { createCodec } from '../src/renderer/markdown.js';
-import { capability, pageIdFromHref, parseTable, toValue, idFromInput, reduce, initialState, hasUnsavedChanges } from '../src/renderer/model.js';
+import { capability, pageIdFromHref, parseTable, toValue, idFromInput, reduce, initialState, hasUnsavedChanges, replacesPage } from '../src/renderer/model.js';
 
 const codec = createCodec();
 const ORIGIN = 'https://notes.example.invalid';
@@ -307,6 +307,92 @@ test('新增頁面：標題空白或寫入失敗回報失敗', async () => {
   assert.equal(await actions.createPage({ target: { spaceId: 'w-1' }, title: '  ' }), false);
   assert.equal(calls.length, 0);
   assert.equal(await actions.createPage({ target: { spaceId: 'w-1' }, title: '新' }), false);
+});
+
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+const textDoc = text => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
+
+test('讀取新頁期間標成「會換掉頁面內容」，讓畫面把編輯器設成唯讀；展開側欄不算', async () => {
+  const next = deferred(), child = deferred();
+  const { store, actions } = harness({ readNote: [{ data: page() }, next.promise, child.promise] });
+  await actions.openPage('p-1');
+  assert.equal(replacesPage(store.get()), false);
+  const opening = actions.openPage('p-2');
+  assert.equal(replacesPage(store.get()), true);
+  next.resolve({ data: page({ id: 'p-2', markdown: '乙' }) });
+  await opening;
+  assert.deepEqual([replacesPage(store.get()), store.get().view.page.id], [false, 'p-2']);
+  const expanding = actions.toggle('c-1');
+  assert.equal(replacesPage(store.get()), false);
+  child.resolve({ data: page({ id: 'c-1' }) });
+  await expanding;
+});
+
+test('附加送出期間也標成會換掉頁面內容（附加區會在重新載入後清空）', async () => {
+  const write = deferred();
+  const { store, actions } = harness({ readNote: [{ data: page({ markdown: '* 星號清單' }) }, { data: page({ markdown: '* 星號清單\n\n附加' }) }], editNote: [write.promise] });
+  await actions.openPage('p-1');
+  const appending = actions.append(doc('附加'));
+  assert.equal(replacesPage(store.get()), true);
+  write.resolve({ data: null, text: 'ok' });
+  assert.equal(await appending, true);
+  assert.equal(replacesPage(store.get()), false);
+});
+
+test('空白防線把零寬字元與 NBSP 也視為空白', async () => {
+  const { calls, store, actions } = harness({ readNote: [{ data: page({ markdown: '* 星號清單' }) }, { data: page() }] });
+  await actions.openPage('p-1');
+  for (const text of ['\u200B', '\u200C\u200D', ' \u200B\u00A0 ']) {
+    assert.equal(await actions.append(textDoc(text)), false);
+    assert.match(store.get().activity.text, /請先輸入/, JSON.stringify(text));
+  }
+  await actions.openPage('p-1');
+  for (const text of ['\u200B', '\u200C\u200D', ' \u200B\u00A0 ', '\uFEFF', '\u00A0']) {
+    actions.edited();
+    await actions.save({ doc: textDoc(text), title: '範例頁' });
+    assert.equal(store.get().view.edit, 'dirty');
+  }
+  for (const text of ['\u200B', '\u200C\u200D', ' \u200B\u00A0 ']) {
+    await actions.save({ doc: textDoc(text), title: '範例頁' });
+    assert.match(store.get().activity.text, /空白/, JSON.stringify(text));
+  }
+  assert.equal(calls.filter(c => c[0] === 'editNote').length, 0);
+});
+
+test('在目前頁新增子頁後父頁版本變了：沒有未存變更就重新載入父頁', async () => {
+  const { store, actions } = harness({
+    readNote: [{ data: page() }, { data: page({ version: 4, markdown: '# 範例\n\n內文\n\n[新](' + ORIGIN + '/p/c-1)', children: [{ id: 'c-1', title: '新' }, { id: 'c-2', title: '新' }] }) }],
+    createNote: [{ data: null, text: 'ok' }]
+  });
+  await actions.openPage('p-1');
+  // 兩個同名的新子頁：認不出是哪一個，不會自動開子頁，留在父頁。
+  assert.equal(await actions.createPage({ target: { parentId: 'p-1' }, title: '新' }), true);
+  const view = store.get().view;
+  assert.deepEqual([view.page.id, view.page.version, view.edit], ['p-1', 4, 'clean']);
+  assert.match(view.page.markdown, /c-1/);
+});
+
+test('在目前頁新增子頁後父頁版本變了：有未存變更就不覆蓋，改成需要重新載入，離開仍要確認', async () => {
+  const asked = [];
+  const { calls, store, actions } = harness({
+    readNote: [{ data: page() }, { data: page({ version: 4, children: [{ id: 'c-1', title: '新' }] }) }, { data: page({ version: 4 }) }],
+    createNote: [{ data: { id: 'c-1' }, text: '' }],
+    editNote: []
+  }, { confirm: t => { asked.push(t); return true; } });
+  await actions.openPage('p-1');
+  actions.edited();
+  assert.equal(await actions.createPage({ target: { parentId: 'p-1' }, title: '新' }), true);
+  let s = store.get();
+  assert.deepEqual([s.view.page.id, s.view.page.version, s.view.edit], ['p-1', 3, 'outdated']);
+  assert.equal(hasUnsavedChanges(s), true);
+  assert.match(s.activity.text, /重新載入/);
+  actions.edited();
+  await actions.save({ doc: doc('# 範例\n\n改過'), title: '範例頁' });
+  assert.equal(calls.filter(c => c[0] === 'editNote').length, 0);
+  await actions.reloadPage();
+  s = store.get();
+  assert.equal(asked.length, 1);
+  assert.deepEqual([s.view.page.version, s.view.edit], [4, 'clean']);
 });
 
 test('reducer 拒絕未知動作，登出清掉頁面狀態', () => {
