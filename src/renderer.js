@@ -5,6 +5,7 @@ import './style.css';
 import { createStore, createActions } from './renderer/actions.js';
 import { createCodec, pageExtensions } from './renderer/markdown.js';
 import { createPageEditor, createAppendEditor, loadDocument } from './renderer/editor.js';
+import { SIDEBAR, clampWidth, storedWidth, keyWidth } from './renderer/sidebar.js';
 import { pageHref, hasUnsavedChanges, isBusy, replacesPage, canGoBack, canGoForward } from './renderer/model.js';
 
 const $ = id => document.getElementById(id);
@@ -26,7 +27,7 @@ function renderTree(state) {
   const current = state.view.kind === 'page' ? state.view.page.id : null;
   const node = (ref, depth, seen) => {
     if (ref.locked) {
-      const row = el('div', { className: 'row locked', title: '沒有權限：' + ref.locked }, el('span', { className: 'twisty', textContent: '·' }), el('span', { className: 'node', textContent: (ref.title || ref.id) + '（無權限）' }));
+      const row = el('div', { className: 'row locked', title: '沒有權限：' + ref.locked }, el('span', { className: 'twisty', textContent: '·' }), el('span', { className: 'node', textContent: (ref.title || ref.id) + '（無權限）', title: (ref.title || ref.id) + '（無權限）' }));
       row.style.paddingLeft = (depth * 14) + 'px';
       return [row];
     }
@@ -34,7 +35,7 @@ function renderTree(state) {
     const cached = state.pages.get(ref.id);
     const toggle = el('button', { type: 'button', className: 'twisty', textContent: open ? '▾' : '▸', title: open ? '收合' : '展開' });
     toggle.addEventListener('click', () => actions.toggle(ref.id));
-    const label = el('button', { type: 'button', className: 'node' + (ref.id === current ? ' selected' : ''), textContent: ref.title || ref.id });
+    const label = el('button', { type: 'button', className: 'node' + (ref.id === current ? ' selected' : ''), textContent: ref.title || ref.id, title: ref.title || ref.id });
     label.addEventListener('click', () => actions.openPage(ref.id));
     const row = el('div', { className: 'row' }, toggle, label);
     row.style.paddingLeft = (depth * 14) + 'px';
@@ -59,12 +60,12 @@ function workspaceTitle(ws) {
   const add = el('button', { type: 'button', className: 'icon', textContent: '＋', title: '新增頁面' });
   add.setAttribute('aria-label', '在「' + (ws.title || ws.id) + '」新增頁面');
   add.addEventListener('click', () => openCreate({ spaceId: ws.id }, '新增頁面到工作區「' + (ws.title || ws.id) + '」'));
-  return el('div', { className: 'ws-title' }, el('span', { textContent: ws.title || ws.id }), add);
+  return el('div', { className: 'ws-title' }, el('span', { textContent: ws.title || ws.id, title: ws.title || ws.id }), add);
 }
 
 function renderRecent(state) {
   $('recent-dbs').replaceChildren(...state.recentDatabases.map(db => {
-    const b = el('button', { type: 'button', className: 'node' + (state.view.kind === 'database' && state.view.id === db.id ? ' selected' : ''), textContent: db.title });
+    const b = el('button', { type: 'button', className: 'node' + (state.view.kind === 'database' && state.view.id === db.id ? ' selected' : ''), textContent: db.title, title: db.title });
     b.addEventListener('click', () => actions.openDatabase(db.id));
     return el('div', { className: 'row' }, b);
   }));
@@ -278,6 +279,50 @@ $('create-form').addEventListener('submit', async e => {
 });
 $('create-cancel').addEventListener('click', () => $('create-dialog').close());
 window.notes.onQuick(quickCreate);
+
+// 側欄寬度存在 localStorage，下次啟動沿用；拖曳把手、方向鍵（Shift 加大步距、Home／End）調整，雙擊恢復預設。
+function setupSidebar() {
+  const KEY = 'sidebarWidth';
+  const layout = document.querySelector('.layout'), handle = $('side-handle');
+  let width = storedWidth(localStorage.getItem(KEY));
+  const apply = (w, persist) => {
+    width = w;
+    layout.style.setProperty('--side-width', w + 'px');
+    handle.setAttribute('aria-valuenow', String(w));
+    if (persist) localStorage.setItem(KEY, String(w));
+  };
+  handle.setAttribute('aria-valuemin', String(SIDEBAR.min));
+  handle.setAttribute('aria-valuemax', String(SIDEBAR.max));
+  apply(width, false);
+  handle.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    const startX = e.clientX, start = width;
+    const move = ev => apply(clampWidth(start + ev.clientX - startX), false);
+    const end = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+      handle.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      apply(width, true);
+    };
+    handle.classList.add('dragging');
+    document.body.classList.add('resizing');
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  });
+  handle.addEventListener('keydown', e => {
+    const w = keyWidth(width, e.key, e.shiftKey);
+    if (w === null) return;
+    e.preventDefault();
+    apply(w, true);
+  });
+  handle.addEventListener('dblclick', () => apply(SIDEBAR.initial, true));
+}
+setupSidebar();
 
 actions.status().then(s => {
   setupEditors(s.origin ?? null);
