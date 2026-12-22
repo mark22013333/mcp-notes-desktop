@@ -18,3 +18,4 @@ session.enc
 credentials*
 secrets/
 local/
+renderer-dist/

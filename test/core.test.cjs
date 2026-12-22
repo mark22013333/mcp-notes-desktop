@@ -1,6 +1,6 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {MCP,validate,extract,challenge,verifyMetadata,verifyProfile,mapAction}=require('../src/core.cjs');
+const {MCP,validate,extract,challenge,verifyMetadata,verifyProfile,mapAction,unloadHandler}=require('../src/core.cjs');
 const ORIGIN='https://notes.example.invalid',RESOURCE=ORIGIN+'/mcp';
 const PROFILE=verifyProfile({server:RESOURCE,scope:'notes:access',actions:{findNotes:{tool:'demo_lookup',keys:{query:'text'}}}});
 test('PKCE RFC 7636 known vector',()=>assert.equal(challenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'),'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'));
@@ -51,3 +51,9 @@ test('MCP SSE response',async()=>{
 
 test('map a local action to server tool without hardcoding',()=>{const mapped=mapAction(PROFILE,'findNotes',{query:'hello'});assert.equal(mapped.name,'demo_lookup');assert.equal(mapped.args.text,'hello');assert.throws(()=>mapAction(PROFILE,'unknown',{}));});
 test('server URL cannot contain credentials or be insecure',()=>{assert.throws(()=>verifyProfile({...PROFILE,server:'http://example.invalid'}));assert.throws(()=>verifyProfile({...PROFILE,server:'https://user:pass@example.invalid/mcp'}));});
+test('unload handler asks before discarding unsaved changes',()=>{
+  const asked=[];const event=()=>({prevented:false,preventDefault(){this.prevented=true;}});
+  const keep=event(),discard=event();
+  unloadHandler(o=>{asked.push(o);return 0;})(keep);unloadHandler(()=>1)(discard);
+  assert.equal(keep.prevented,false);assert.equal(discard.prevented,true);assert.match(asked[0].message,/未儲存/);
+});

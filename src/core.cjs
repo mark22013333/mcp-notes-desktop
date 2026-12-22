@@ -168,4 +168,6 @@ function validate(name,a){
   }
   return a;
 }
-module.exports={MCP,oauthLogin,refresh,revoke,extract,validate,challenge,verifyMetadata,verifyProfile,mapAction};
+// renderer 的 beforeunload 擋下關閉時 Electron 只發 will-prevent-unload，不會提示；由主程序問使用者，選捨棄才放行。
+function unloadHandler(ask){return event=>{if(ask({type:'warning',buttons:['取消','捨棄變更並關閉'],defaultId:0,cancelId:0,title:'尚未儲存',message:'這一頁有尚未儲存的變更，確定要關閉？'})===1)event.preventDefault();};}
+module.exports={MCP,oauthLogin,refresh,revoke,extract,validate,challenge,verifyMetadata,verifyProfile,mapAction,unloadHandler};
